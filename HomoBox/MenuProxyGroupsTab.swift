@@ -2,21 +2,17 @@
 //  MenuProxyGroupsTab.swift
 //  HomoBox
 //
-//  Tab 2 策略组页（主策略组全量展开 + 分流策略组双列网格）与二级页 ProxyGroupDetailView
+//  策略组页、分流节点弹窗与概览页共用的节点详情
 //
 
 import SwiftUI
 
 struct MenuProxyGroupsTab: View {
     var core: CoreManager
-    var onPush: (MenuSubRoute) -> Void
+    @Binding var presentedSplitGroup: String?
 
     private var primaryGroup: ProxyGroup? {
         core.proxyGroups.first
-    }
-
-    private var splitGroups: [ProxyGroup] {
-        Array(core.proxyGroups.dropFirst())
     }
 
     var body: some View {
@@ -25,8 +21,9 @@ struct MenuProxyGroupsTab: View {
                 if let primary = primaryGroup {
                     primaryGroupCard(primary)
 
-                    if !splitGroups.isEmpty {
-                        splitGroupsSection(splitGroups)
+                    let groups = core.proxyGroups.dropFirst()
+                    if !groups.isEmpty {
+                        splitGroupsSection(groups)
                     }
                 } else {
                     emptyCard
@@ -95,7 +92,7 @@ struct MenuProxyGroupsTab: View {
         }
     }
 
-    private func splitGroupsSection(_ groups: [ProxyGroup]) -> some View {
+    private func splitGroupsSection(_ groups: ArraySlice<ProxyGroup>) -> some View {
         VStack(alignment: .leading, spacing: LG.Space.xs) {
             Text("Split Groups")
                 .font(LG.Typography.caption)
@@ -109,11 +106,9 @@ struct MenuProxyGroupsTab: View {
                             LGHairlineDivider(inset: LG.Space.smMd)
                         }
                         SplitGroupRow(
+                            core: core,
                             group: group,
-                            isTesting: core.testingGroups.contains(group.name),
-                            isTestDisabled: core.status != .running,
-                            onOpen: { onPush(.groupDetail(group.name)) },
-                            onTest: { core.testAllProxies(in: group.name) }
+                            presentedSplitGroup: $presentedSplitGroup
                         )
                     }
                 }
@@ -150,6 +145,7 @@ struct MenuProxyGroupsTab: View {
 struct ProxyGroupDetailView: View {
     var core: CoreManager
     let groupName: String
+    var onSelect: (() -> Void)? = nil
 
     @State private var searchText = ""
 
@@ -201,7 +197,7 @@ struct ProxyGroupDetailView: View {
                                     if member.id != members.first?.id {
                                         LGHairlineDivider(inset: LG.Space.smMd)
                                     }
-                                    ProxyMemberRow(core: core, group: group, member: member)
+                                    ProxyMemberRow(core: core, group: group, member: member, onSelect: onSelect)
                                 }
                             }
                         }
@@ -227,54 +223,79 @@ struct ProxyGroupDetailView: View {
 // MARK: - 分流策略组行
 
 private struct SplitGroupRow: View {
+    let core: CoreManager
     let group: ProxyGroup
-    let isTesting: Bool
-    let isTestDisabled: Bool
-    let onOpen: () -> Void
-    let onTest: () -> Void
+    @Binding var presentedSplitGroup: String?
+
+    private let testWidth: CGFloat = 88
+    private let arrowWidth: CGFloat = 24
 
     var body: some View {
-        HStack(spacing: LG.Space.xs) {
-            Button(action: onOpen) {
-                HStack(spacing: LG.Space.sm) {
-                    VStack(alignment: .leading, spacing: LG.Space.xs) {
-                        Text(verbatim: group.name)
-                            .font(LG.Typography.bodySemibold)
-                        Text(verbatim: group.now ?? "—")
-                            .font(LG.Typography.captionRegular)
-                            .foregroundStyle(.secondary)
-                    }
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(LG.Typography.micro)
+        Button {
+            presentedSplitGroup = group.name
+        } label: {
+            HStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: LG.Space.xs) {
+                    Text(verbatim: group.name)
+                        .font(LG.Typography.bodySemibold)
+                    Text(verbatim: group.now ?? "—")
+                        .font(LG.Typography.captionRegular)
                         .foregroundStyle(.secondary)
                 }
+                .lineLimit(1)
+                .truncationMode(.middle)
+                Spacer(minLength: testWidth + LG.Space.xs)
+                Image(systemName: "chevron.down")
+                    .font(LG.Typography.micro)
+                    .foregroundStyle(.secondary)
+                    .frame(width: arrowWidth)
             }
-            .buttonStyle(LGCardRowButtonStyle())
+        }
+        .buttonStyle(LGCardRowButtonStyle(horizontalPadding: LG.Space.sm, verticalPadding: LG.Space.sm))
+        .help(group.now ?? group.name)
+        .overlay(alignment: .trailing) {
+            testButton
+                .padding(.trailing, arrowWidth + LG.Space.sm)
+        }
+        .popover(isPresented: Binding(
+            get: { presentedSplitGroup == group.name },
+            set: { if !$0 && presentedSplitGroup == group.name { presentedSplitGroup = nil } }
+        )) {
+            let count = group.members.count
+            ProxyGroupDetailView(core: core, groupName: group.name) {
+                presentedSplitGroup = nil
+            }
+            .frame(width: 310, height: CGFloat(min(count, 7)) * 44 + 72)
+        }
+    }
 
-            Button(action: onTest) {
-                HStack(spacing: LG.Space.xs) {
+    private var testButton: some View {
+        let isTesting = core.testingGroups.contains(group.name)
+        return Button {
+            core.testAllProxies(in: group.name)
+        } label: {
+            HStack(spacing: LG.Space.xs) {
+                if let member = group.selectedMember, let delay = member.delayText {
+                    Text(verbatim: delay)
+                        .monospacedDigit()
+                        .foregroundStyle(LG.delayColor(for: member.delay))
+                }
+                Group {
                     if isTesting {
                         ProgressView().controlSize(.mini)
                     } else {
-                        if let member = group.selectedMember, let delay = member.delayText {
-                            Text(verbatim: delay)
-                                .monospacedDigit()
-                                .foregroundStyle(LG.delayColor(for: member.delay))
-                        }
                         Image(systemName: "speedometer").foregroundStyle(.secondary)
                     }
                 }
-                .font(LG.Typography.caption)
-                .fixedSize()
-                .frame(minWidth: LG.ControlHeight.xs, minHeight: LG.ControlHeight.sm)
+                .frame(width: LG.ControlHeight.xs)
             }
-            .buttonStyle(LGCardRowButtonStyle(expandsWidth: false))
-            .disabled(isTestDisabled || isTesting)
-            .help("Test All")
+            .font(LG.Typography.caption)
+            .frame(height: LG.ControlHeight.sm)
+            .fixedSize()
         }
+        .buttonStyle(LGCardRowButtonStyle(horizontalPadding: 0, verticalPadding: 0, expandsWidth: false))
+        .disabled(core.status != .running || isTesting)
+        .help("Test All")
     }
 }
 
@@ -286,6 +307,7 @@ private struct ProxyMemberRow: View {
     var member: ProxyGroup.Member
 
     var isDetail = true
+    var onSelect: (() -> Void)? = nil
 
     private var isSelected: Bool {
         group.now == member.name
@@ -301,6 +323,7 @@ private struct ProxyMemberRow: View {
         HStack(spacing: LG.Space.xs) {
             Button {
                 core.selectProxy(member.name, in: group.name)
+                onSelect?()
             } label: {
                 VStack(alignment: .leading, spacing: LG.Space.xs) {
                     HStack(spacing: LG.Space.sm) {

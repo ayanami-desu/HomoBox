@@ -10,13 +10,11 @@ import SwiftUI
 struct MenuOverviewTab: View {
     var core: CoreManager
     var monitor: CoreMonitor
+    @Binding var isProxyMenuPresented: Bool
     var onPush: (MenuSubRoute) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isProxyModeExpanded = false
 
     private var heroAccentTint: Color? {
         switch core.status {
@@ -109,7 +107,7 @@ struct MenuOverviewTab: View {
         return LGInsetCard(cornerRadius: LG.Radius.lg, padding: LG.Space.sm, accentTint: heroAccentTint) {
             VStack(alignment: .leading, spacing: LG.Space.sm) {
                 HStack(spacing: LG.Space.sm) {
-                    proxyModeToggleButton
+                    proxyMenu
                     Spacer(minLength: LG.Space.xs)
                     if let resolved {
                         let isTesting = core.testingGroups.contains(resolved.primaryGroup.name)
@@ -145,158 +143,60 @@ struct MenuOverviewTab: View {
                     }
                 }
 
-                if isProxyModeExpanded {
-                    inlineProxyModePicker
-                        .transition(
-                            reduceMotion
-                                ? .opacity
-                                : .asymmetric(
-                                    insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: .top)),
-                                    removal: .opacity
-                                )
-                        )
-                }
-
                 primaryEgressSection(resolved)
             }
         }
     }
 
-    private var proxyModeToggleButton: some View {
-        let pillShape = Capsule(style: .continuous)
-
-        return Button {
-            withAnimation(reduceMotion ? nil : LG.Motion.disclosure) {
-                isProxyModeExpanded.toggle()
-            }
+    private var proxyMenu: some View {
+        Button {
+            isProxyMenuPresented.toggle()
         } label: {
-            HStack(spacing: LG.Space.xs) {
-                LGStatusDot(color: proxyModeDotColor, size: 6)
-                Text(proxyModeLabel)
-                    .font(LG.Typography.caption)
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                    .allowsTightening(true)
-                Image(systemName: "chevron.down")
-                    .font(LG.Typography.micro)
-                    .foregroundStyle(.secondary)
-                    .rotationEffect(.degrees(isProxyModeExpanded ? 180 : 0))
-            }
-            .padding(.horizontal, LG.Space.sm)
-            .frame(height: LG.ControlHeight.xs)
-            .background(
-                pillShape.fill(
-                    isProxyModeExpanded
-                        ? LG.Surface.segmentTrack(for: colorScheme, reduceTransparency: reduceTransparency)
-                        : LG.Surface.statusPill(for: colorScheme, reduceTransparency: reduceTransparency)
-                )
-            )
-            .overlay(
-                pillShape.strokeBorder(
-                    LG.Border.cardSubtle(for: colorScheme, contrast: colorSchemeContrast),
-                    lineWidth: colorSchemeContrast == .increased ? 0.75 : 0.5
-                )
-            )
-            .contentShape(pillShape)
+            LGPillMenuLabel(title: Text(proxyModeLabel), statusColor: proxyModeDotColor)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(LGGlassPillButtonStyle())
         .fixedSize()
-        .animation(reduceMotion ? nil : LG.Motion.disclosure, value: isProxyModeExpanded)
-    }
-
-    private var inlineProxyModePicker: some View {
-        let isAllOff = !core.isTunEnabled && !core.isSystemProxyEnabled
-        let trackShape = Capsule(style: .continuous)
-
-        return HStack(spacing: LG.Space.xs) {
-            proxyOptionButton(
-                title: "TUN Mode",
-                isActive: core.isTunEnabled,
-                accent: LG.Accent.blue
-            ) {
-                core.setTunEnabled(!core.isTunEnabled)
-            }
-
-            proxyOptionButton(
-                title: "System Proxy",
-                isActive: core.isSystemProxyEnabled,
-                accent: LG.Accent.blue
-            ) {
-                core.setSystemProxyEnabled(!core.isSystemProxyEnabled)
-            }
-
-            proxyOptionButton(
-                title: "Off",
-                isActive: isAllOff,
-                accent: nil
-            ) {
-                core.disableProxies()
-                withAnimation(reduceMotion ? nil : LG.Motion.disclosure) {
-                    isProxyModeExpanded = false
+        .popover(isPresented: $isProxyMenuPresented, arrowEdge: .bottom) {
+            VStack(spacing: 0) {
+                proxyOption("TUN Mode", selected: core.isTunEnabled) {
+                    core.setTunEnabled(!core.isTunEnabled)
                 }
+                proxyOption("System Proxy", selected: core.isSystemProxyEnabled) {
+                    core.setSystemProxyEnabled(!core.isSystemProxyEnabled)
+                }
+                proxyOption("Off", icon: "power") {
+                    core.disableProxies()
+                }
+                .disabled(!core.isTunEnabled && !core.isSystemProxyEnabled)
             }
+            .frame(width: 116)
+            .padding(LG.Space.xs)
         }
-        .padding(LG.Space.xs)
-        .background(
-            trackShape.fill(
-                LG.Surface.segmentTrack(for: colorScheme, reduceTransparency: reduceTransparency)
-            )
-        )
-        .overlay(
-            trackShape.strokeBorder(
-                LG.Border.cardSubtle(for: colorScheme, contrast: colorSchemeContrast),
-                lineWidth: colorSchemeContrast == .increased ? 0.75 : 0.5
-            )
-        )
-        .clipShape(trackShape)
     }
 
-    private func proxyOptionButton(
-        title: LocalizedStringKey,
-        isActive: Bool,
-        accent: Color?,
+    private func proxyOption(
+        _ title: LocalizedStringKey,
+        icon: String? = nil,
+        selected: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
-        let itemShape = Capsule(style: .continuous)
-        let activeFill: Color = if let accent {
-            accent
-        } else {
-            colorScheme == .dark
-                ? Color.white.opacity(reduceTransparency ? 0.28 : 0.20)
-                : Color(white: 0.26)
-        }
-
-        return Button(action: action) {
+        Button {
+            isProxyMenuPresented = false
+            action()
+        } label: {
             HStack(spacing: LG.Space.xs) {
-                if isActive {
-                    Image(systemName: "checkmark")
-                        .font(LG.Typography.micro)
-                }
+                Image(systemName: icon ?? "checkmark")
+                    .font(LG.Typography.bodySemibold)
+                    .frame(width: 18)
+                    .opacity(selected || icon != nil ? 1 : 0)
+                    .accessibilityHidden(true)
                 Text(title)
-                    .font(isActive ? LG.Typography.caption : LG.Typography.captionRegular)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                    .allowsTightening(true)
+                    .font(LG.Typography.bodyRegular)
+                    .frame(maxWidth: .infinity, alignment: .center)
             }
-            .foregroundStyle(isActive ? Color.white : Color.primary.opacity(0.78))
-            .padding(.horizontal, LG.Space.xs)
-            .frame(maxWidth: .infinity)
-            .frame(height: LG.ControlHeight.xs)
-            .background(
-                itemShape.fill(isActive ? activeFill : Color.clear)
-            )
-            .overlay {
-                if isActive && colorSchemeContrast == .increased {
-                    itemShape.strokeBorder(
-                        LG.Border.highContrastStroke(for: colorScheme),
-                        lineWidth: 0.75
-                    )
-                }
-            }
-            .contentShape(itemShape)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(LGCardRowButtonStyle())
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     @ViewBuilder

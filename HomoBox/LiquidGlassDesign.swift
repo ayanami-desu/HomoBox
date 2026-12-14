@@ -837,6 +837,23 @@ struct LGTrafficChart: View {
 
 // MARK: - 胶囊/圆角按钮样式
 
+struct LGPillMenuLabel: View {
+    let title: Text
+    var statusColor: Color? = nil
+
+    var body: some View {
+        HStack(spacing: LG.Space.xs) {
+            if let statusColor {
+                LGStatusDot(color: statusColor, size: 6)
+            }
+            title.font(LG.Typography.caption)
+            Image(systemName: "chevron.down")
+                .font(LG.Typography.micro)
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
 /// 胶囊与圆角按钮样式：
 /// - `usesNativeGlass = true`（卡片外顶栏/底栏与独立窗口前景操作）：在四层光学微极光底座之上将原生 `.glassEffect`
 ///   直接作用于前景内容本身（深色 `.clear` 清透玻璃，浅色 `.regular` 常规玻璃），严禁放入 `.background` 遮挡文字；

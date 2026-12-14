@@ -55,8 +55,7 @@ final class MenuPanelCoordinator {
     var isPanelOpen: Bool = false
     /// 由 MenuBarRootView 注册：处于二级页时出栈并返回 true；处于根页时返回 false 由控制器关闭面板
     @ObservationIgnored var onEscape: (() -> Bool)?
-    /// 面板关闭时调用，重置导航堆栈回首页
-    @ObservationIgnored var onResetNavigation: (() -> Void)?
+    @ObservationIgnored var onPanelClose: (() -> Void)?
     @ObservationIgnored weak var controller: MenuPanelController?
 
     func closePanel() {
@@ -230,7 +229,7 @@ final class MenuPanelController {
         coordinator.isPanelOpen = false
         core.setMenuOpen(false)
         monitor.setPanelOpen(false)
-        coordinator.onResetNavigation?()
+        coordinator.onPanelClose?()
         removeMonitors()
     }
 
@@ -319,6 +318,7 @@ final class MenuPanelController {
 
             // 有模态面板（如文件导入/导出对话框）或弹出菜单时，不自动收起面板
             guard NSApp.modalWindow == nil else { return event }
+            if let panel = self.panel, event.window?.parent === panel { return event }
             if let windowClass = event.window?.className, windowClass.contains("Menu") {
                 return event
             }

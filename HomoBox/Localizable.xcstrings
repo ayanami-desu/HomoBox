@@ -251,16 +251,6 @@
         }
       }
     },
-    "Add Subscription": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "添加订阅"
-          }
-        }
-      }
-    },
     "All": {
       "localizations": {
         "zh-Hans": {
@@ -801,12 +791,12 @@
         }
       }
     },
-    "Edit YAML": {
+    "Edit Profile": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "编辑 YAML"
+            "value": "编辑配置"
           }
         }
       }
@@ -913,16 +903,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "导出日志失败"
-          }
-        }
-      }
-    },
-    "Failed to Import Profile": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "导入配置失败"
           }
         }
       }
@@ -1137,16 +1117,6 @@
         }
       }
     },
-    "Import Local File": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "导入本地文件"
-          }
-        }
-      }
-    },
     "Import Profile": {
       "localizations": {
         "zh-Hans": {
@@ -1293,16 +1263,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "手动"
-          }
-        }
-      }
-    },
-    "Manage & Overrides…": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "管理与覆写…"
           }
         }
       }
@@ -1683,16 +1643,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "配置"
-          }
-        }
-      }
-    },
-    "Profile Imported": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已导入配置"
           }
         }
       }
@@ -2212,7 +2162,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "TUN + 系统代理"
+            "value": "Tun + 系统代理"
           }
         }
       }
@@ -2232,7 +2182,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "网卡代理"
+            "value": "Tun"
           }
         }
       }

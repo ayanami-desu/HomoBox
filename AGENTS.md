@@ -61,11 +61,11 @@
 ## 本地化与注释
 
 - 界面文案走字符串目录 `HomoBox/Localizable.xcstrings` 与 `HomoBox/InfoPlist.xcstrings`：键为英文原文（`sourceLanguage = en`），只维护 `zh-Hans` 翻译，应用固定显示简体中文，不要新增其他语言。
-- 源码注释与提交信息用简体中文。
+- 源码注释使用简体中文。
 
 ## Git 与发布
 
-- 提交信息用 Conventional Commits 加作用域，例如 `feat(app):`、`build:`。
+- Git 提交标题和正文统一使用英文，遵循 Conventional Commits 规范并注明作用域，例如 `feat(app):`、`build(dmg):`。
 - 发布在 Actions 手动运行 `.github/workflows/release.yml`（`workflow_dispatch`），只有 `main` 分支可发布；输入版本号后由 workflow 构建 arm64 DMG（ad-hoc 签名、不公证），成功后提交版本号、打 `v*` tag 并推送 `main` 与 tag。
 - 新增 `upload-artifact` 时设置 `retention-days: 1`，避免占用 GitHub Actions 配额。
 - DMG 窗口外观由 `dmg/settings.py` 与 `dmg/background.swift` 共同决定，两处窗口尺寸与图标坐标必须一致。

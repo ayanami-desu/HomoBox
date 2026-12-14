@@ -64,6 +64,8 @@ struct MenuBarRootView: View {
     @State private var pushStack: [MenuSubRoute] = []
     @State private var isPushingRoute = true
     @State private var isHeaderHovered = false
+    @State private var isProxyMenuPresented = false
+    @State private var presentedSplitGroup: String?
 
     private var currentSubRoute: MenuSubRoute? {
         pushStack.last
@@ -87,6 +89,7 @@ struct MenuBarRootView: View {
 
     private func selectTab(_ tab: MenuTab) {
         guard tab != activeTab else { return }
+        presentedSplitGroup = nil
         tabTransitionDirection = tab.orderIndex >= activeTab.orderIndex ? 1 : -1
         withAnimation(reduceMotion ? nil : LG.Motion.disclosure) {
             activeTab = tab
@@ -177,17 +180,21 @@ struct MenuBarRootView: View {
 
                 Spacer(minLength: LG.Space.xs)
 
-                LGSegmentedControl(
-                    items: ProxyMode.allCases,
-                    selection: Binding(get: { core.mode }, set: { core.mode = $0 }),
-                    height: LG.ControlHeight.sm,
-                    activeTint: LG.Accent.blue,
-                    compact: true,
-                    usesNativeGlass: true
-                ) { mode in
-                    mode.title
+                Menu {
+                    Picker("Mode", selection: Binding(get: { core.mode }, set: { core.mode = $0 })) {
+                        ForEach(ProxyMode.allCases) { mode in
+                            Text(verbatim: mode.title).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                } label: {
+                    LGPillMenuLabel(title: Text(verbatim: core.mode.title))
                 }
-                .fixedSize(horizontal: true, vertical: false)
+                .menuStyle(.button)
+                .menuIndicator(.hidden)
+                .buttonStyle(LGGlassPillButtonStyle(usesNativeGlass: true))
+                .fixedSize()
             }
 
             HStack(spacing: 0) {
@@ -429,12 +436,13 @@ struct MenuBarRootView: View {
             MenuOverviewTab(
                 core: core,
                 monitor: monitor,
+                isProxyMenuPresented: $isProxyMenuPresented,
                 onPush: pushRoute
             )
         case .proxyGroups:
             MenuProxyGroupsTab(
                 core: core,
-                onPush: pushRoute
+                presentedSplitGroup: $presentedSplitGroup
             )
         case .profiles:
             MenuProfilesTab(
@@ -593,16 +601,23 @@ struct MenuBarRootView: View {
 
     private func registerCoordinatorCallbacks() {
         coordinator.onEscape = {
+            if presentedSplitGroup != nil {
+                presentedSplitGroup = nil
+                return true
+            }
+            if isProxyMenuPresented {
+                isProxyMenuPresented = false
+                return true
+            }
             if !pushStack.isEmpty {
                 popRoute()
                 return true
             }
             return false
         }
-        coordinator.onResetNavigation = {
-            pushStack.removeAll()
-            activeTab = .overview
-            monitor.setLogsTabActive(false)
+        coordinator.onPanelClose = {
+            isProxyMenuPresented = false
+            presentedSplitGroup = nil
         }
     }
 

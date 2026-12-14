@@ -5,17 +5,13 @@
 //  Tab 3 配置页（当前配置、配置列表、提供者/规则集入口与导入操作）与二级页 ProxyProvidersSubView / RuleProvidersSubView
 //
 
-import AppKit
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct MenuProfilesTab: View {
     var monitor: CoreMonitor
     var profileStore: ProfileStore
     var coordinator: MenuPanelCoordinator
     var onPush: (MenuSubRoute) -> Void
-
-    @State private var rememberedIntervals: [String: Int] = [:]
 
     var body: some View {
         ScrollView(showsIndicators: false) {
@@ -39,57 +35,24 @@ struct MenuProfilesTab: View {
             if let selected = profileStore.selected {
                 let isUpdating = profileStore.updatingNames.contains(selected.name)
                 VStack(alignment: .leading, spacing: LG.Space.sm) {
-                    HStack(alignment: .top, spacing: LG.Space.sm) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Current Profile")
-                                .font(LG.Typography.caption)
-                                .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Current Profile")
+                            .font(LG.Typography.caption)
+                            .foregroundStyle(.secondary)
 
-                            Text(verbatim: selected.displayName)
-                                .font(LG.Typography.titleHero)
-                                .minimumScaleFactor(0.75)
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
+                        Text(verbatim: selected.displayName)
+                            .font(LG.Typography.titleHero)
+                            .minimumScaleFactor(0.75)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
 
-                            Text(currentProfileSubtitle(selected))
-                                .font(LG.Typography.captionRegular)
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
-
-                        Spacer(minLength: LG.Space.xs)
-
-                        if let subscription = selected.subscription, !selected.isDeleted {
-                            VStack(alignment: .trailing, spacing: 2) {
-                                Text("Auto Update")
-                                    .font(LG.Typography.micro)
-                                    .foregroundStyle(.secondary)
-
-                                Toggle(
-                                    "Auto Update",
-                                    isOn: Binding(
-                                        get: { subscription.interval != nil },
-                                        set: { enabled in
-                                            if enabled {
-                                                let interval = rememberedIntervals[selected.name] ?? 24
-                                                profileStore.setInterval(interval, of: selected)
-                                            } else {
-                                                if let current = subscription.interval {
-                                                    rememberedIntervals[selected.name] = current
-                                                }
-                                                profileStore.setInterval(nil, of: selected)
-                                            }
-                                        }
-                                    )
-                                )
-                                .labelsHidden()
-                                .toggleStyle(.switch)
-                                .controlSize(.small)
-                            }
-                        }
+                        Text(currentProfileSubtitle(selected))
+                            .font(LG.Typography.captionRegular)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                     }
 
                     LGHairlineDivider()
@@ -118,12 +81,11 @@ struct MenuProfilesTab: View {
 
                         Button {
                             coordinator.openProfileManagement(selecting: selected.name, editContent: true)
-                            coordinator.closePanel()
                         } label: {
                             HStack(spacing: LG.Space.xs) {
                                 Image(systemName: "square.and.pencil")
                                     .font(LG.Typography.caption)
-                                Text("Edit YAML")
+                                Text("Edit Profile")
                                     .font(LG.Typography.bodySmMedium)
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.85)
@@ -293,26 +255,16 @@ struct MenuProfilesTab: View {
                 }
             }
 
-            Text("Import Profile")
-                .font(LG.Typography.caption)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, LG.Space.xs)
+            LGInsetCard(cornerRadius: LG.Radius.lg, padding: LG.Space.xs) {
+                toolRow("Import Profile", icon: "plus") {
+                    coordinator.openProfileManagement(openAddSheet: true)
+                }
+            }
+            .padding(.top, LG.Space.sm)
 
             LGInsetCard(cornerRadius: LG.Radius.lg, padding: LG.Space.xs) {
-                VStack(spacing: 0) {
-                    toolRow("Add Subscription", icon: "plus") {
-                        coordinator.openProfileManagement(openAddSheet: true)
-                        coordinator.closePanel()
-                    }
-                    LGHairlineDivider(inset: LG.Space.smMd)
-                    toolRow("Import Local File", icon: "doc.badge.plus") {
-                        importLocalFile()
-                    }
-                    LGHairlineDivider(inset: LG.Space.smMd)
-                    toolRow("Manage & Overrides…", icon: "slider.horizontal.3") {
-                        coordinator.openProfileManagement()
-                        coordinator.closePanel()
-                    }
+                toolRow("Profiles", icon: "slider.horizontal.3") {
+                    coordinator.openProfileManagement()
                 }
             }
         }
@@ -335,6 +287,10 @@ struct MenuProfilesTab: View {
                     Image(systemName: "chevron.right")
                         .font(LG.Typography.micro)
                         .foregroundStyle(.secondary)
+                } else {
+                    Image(systemName: "arrow.up.right.square")
+                        .font(LG.Typography.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
             .font(LG.Typography.bodyRegular)
@@ -343,30 +299,7 @@ struct MenuProfilesTab: View {
         .buttonStyle(LGCardRowButtonStyle(verticalPadding: 0))
     }
 
-
-    // MARK: - 导入与更新动作
-
-    private func importLocalFile() {
-        coordinator.closePanel()
-        NSApplication.shared.activate(ignoringOtherApps: true)
-
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.yaml]
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
-
-        guard panel.runModal() == .OK, let fileURL = panel.url else { return }
-        let name = fileURL.deletingPathExtension().lastPathComponent
-        Task {
-            do {
-                try await profileStore.importLocal(fileURL: fileURL, name: name)
-                profileStore.selectedName = name
-                Notifier.post(id: "profile", title: "Profile Imported", body: name)
-            } catch {
-                Notifier.post(id: "profile", title: "Failed to Import Profile", body: error.localizedDescription)
-            }
-        }
-    }
+    // MARK: - 更新配置
 
     private static func updateProfile(_ profile: Profile, in store: ProfileStore) async {
         do {

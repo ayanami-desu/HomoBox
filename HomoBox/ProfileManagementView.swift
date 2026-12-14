@@ -2,7 +2,7 @@
 //  ProfileManagementView.swift
 //  HomoBox
 //
-//  统一管理配置：列表切换、新增/删除、基本信息与自动更新、查看/编辑配置、配置覆写、全局覆写与运行时配置
+//  统一管理配置：macOS 26 原生 NavigationSplitView 液态玻璃侧边栏、单层内嵌卡详情与 YAML 编辑器
 //
 
 import SwiftUI
@@ -34,40 +34,45 @@ struct ProfileManagementView: View {
 
     @Environment(CoreManager.self) private var core
     @Environment(ProfileStore.self) private var profileStore
+    @Environment(ProfileWindowRequest.self) private var windowRequest
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     @State private var selection: SidebarItem?
     @State private var selectedTab: ProfileDetailTab = .info
     @State private var isAddSheetPresented = false
+    @State private var pendingPrefillURL: String?
     @State private var profilePendingDelete: Profile?
     @State private var deleteErrorMessage: String?
 
-    private var inspectedProfile: Profile? {
-        guard case .profile(let name) = selection else { return nil }
-        return profileStore.profiles.first { $0.name == name }
-    }
-
-    private var deletableSelectedProfile: Profile? {
-        guard let profile = inspectedProfile, !profile.isDeleted else { return nil }
-        return profile
-    }
-
     var body: some View {
-        HStack(spacing: 0) {
+        NavigationSplitView {
             sidebar
-                .frame(width: 224)
-
-            Divider()
-
+                .navigationSplitViewColumnWidth(min: 204, ideal: 224, max: 268)
+        } detail: {
             detailPane
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(minWidth: 780, minHeight: 520)
+        .frame(minWidth: 820, minHeight: 560)
         .navigationTitle("Profiles")
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button("Add Profile", systemImage: "plus") {
+                    pendingPrefillURL = nil
+                    isAddSheetPresented = true
+                }
+                .labelStyle(.titleAndIcon)
+            }
+        }
         .onAppear {
+            applyWindowRequest()
             syncInitialSelection()
         }
-        .sheet(isPresented: $isAddSheetPresented) {
-            AddProfileView { addedName in
+        .onChange(of: windowRequest.triggerID) {
+            applyWindowRequest()
+        }
+        .sheet(isPresented: $isAddSheetPresented, onDismiss: { pendingPrefillURL = nil }) {
+            AddProfileView(initialSubscriptionURL: pendingPrefillURL) { addedName in
                 selection = .profile(addedName)
                 selectedTab = .info
             }
@@ -98,71 +103,42 @@ struct ProfileManagementView: View {
         }
     }
 
-    // MARK: - 左侧边栏
+    // MARK: - 左侧液态玻璃边栏
 
     private var sidebar: some View {
-        VStack(spacing: 0) {
-            List(selection: $selection) {
-                Section("Profiles") {
-                    if profileStore.profiles.isEmpty {
-                        Text("No Profiles")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(profileStore.profiles) { profile in
-                            sidebarProfileRow(profile)
-                                .tag(SidebarItem.profile(profile.name))
-                                .contextMenu {
-                                    profileContextMenu(profile)
-                                }
-                        }
+        List(selection: $selection) {
+            Section("Profile List") {
+                if profileStore.profiles.isEmpty {
+                    Text("No Profiles")
+                        .font(LG.Typography.bodyRegular)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(profileStore.profiles) { profile in
+                        sidebarProfileRow(profile)
+                            .tag(SidebarItem.profile(profile.name))
+                            .contextMenu {
+                                profileContextMenu(profile)
+                            }
                     }
                 }
-
-                Section("Global") {
-                    Label("Global Override", systemImage: "gearshape.2")
-                        .tag(SidebarItem.globalOverride)
-
-                    Label("Runtime Config", systemImage: "doc.plaintext")
-                        .tag(SidebarItem.runtimeConfig)
-                }
             }
-            .listStyle(.sidebar)
 
-            Divider()
+            Section("Global") {
+                Label("Global Override", systemImage: "gearshape.2")
+                    .tag(SidebarItem.globalOverride)
 
-            HStack(spacing: 4) {
-                Button {
-                    isAddSheetPresented = true
-                } label: {
-                    Image(systemName: "plus")
-                        .frame(width: 24, height: 22)
-                }
-                .help("Add Profile")
-
-                Button {
-                    profilePendingDelete = deletableSelectedProfile
-                } label: {
-                    Image(systemName: "minus")
-                        .frame(width: 24, height: 22)
-                }
-                .disabled(deletableSelectedProfile == nil)
-                .help("Delete Profile")
-
-                Spacer()
-
-                Button {
-                    let targetFile = deletableSelectedProfile?.fileURL ?? profileStore.selected?.fileURL
-                    ProfileDirectory.open(selecting: targetFile)
-                } label: {
-                    Image(systemName: "folder")
-                        .frame(width: 24, height: 22)
-                }
-                .help("Open Profiles Folder")
+                Label("Runtime Config", systemImage: "doc.plaintext")
+                    .tag(SidebarItem.runtimeConfig)
             }
-            .buttonStyle(.borderless)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
+        }
+        .listStyle(.sidebar)
+        .safeAreaInset(edge: .bottom) {
+            Button("Open Profiles Folder", systemImage: "folder") {
+                ProfileDirectory.open(selecting: nil)
+            }
+            .font(LG.Typography.bodySmMedium)
+            .buttonStyle(LGCardRowButtonStyle())
+            .padding(LG.Space.sm)
         }
     }
 
@@ -170,35 +146,43 @@ struct ProfileManagementView: View {
         let isActive = profileStore.selectedName == profile.name
         let isUpdating = profileStore.updatingNames.contains(profile.name)
 
-        return HStack(spacing: 6) {
+        return HStack(spacing: LG.Space.sm) {
             Group {
                 if isActive {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
+                    LGStatusDot(color: LG.Accent.emerald, size: 7)
+                } else {
+                    Circle()
+                        .strokeBorder(Color.secondary.opacity(0.35), lineWidth: 1)
+                        .frame(width: 7, height: 7)
                 }
             }
-            .frame(width: 14)
+            .frame(width: 12)
 
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: profile.displayName)
+                    .font(isActive ? LG.Typography.bodySemibold : LG.Typography.bodyRegular)
                     .foregroundStyle(profile.isDeleted ? .secondary : .primary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .allowsTightening(true)
+                    .truncationMode(.tail)
 
-                Text(profile.subscription == nil ? ProfileSource.local.title : ProfileSource.subscription.title)
-                    .font(.caption2)
+                Text(verbatim: profile.subscription?.url.host() ?? (profile.subscription == nil ? ProfileSource.local.title : ProfileSource.subscription.title))
+                    .font(LG.Typography.captionRegular)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .allowsTightening(true)
             }
 
-            Spacer(minLength: 4)
+            Spacer(minLength: LG.Space.xs)
 
             if isUpdating {
                 ProgressView()
                     .controlSize(.mini)
             }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 3)
     }
 
     @ViewBuilder
@@ -247,20 +231,38 @@ struct ProfileManagementView: View {
 
         case .globalOverride:
             VStack(spacing: 0) {
-                toolHeader(title: "Global Override")
-                Divider()
+                toolHeader(title: "Global Override", subtitle: "Override.yaml") {
+                    Button("Show in Finder") {
+                        let url = ConfigOverride.global.url
+                        if FileManager.default.fileExists(atPath: url.path) {
+                            NSWorkspace.shared.activateFileViewerSelecting([url])
+                        } else {
+                            NSWorkspace.shared.open(CoreDirectory.appSupportURL)
+                        }
+                    }
+                    .buttonStyle(
+                        LGGlassPillButtonStyle(
+                            height: LG.ControlHeight.sm,
+                            horizontalPadding: LG.Space.md,
+                            usesNativeGlass: true
+                        )
+                    )
+                }
+                LGHairlineDivider(inset: 0)
                 GlobalOverrideEditor()
             }
 
         case .runtimeConfig:
             VStack(spacing: 0) {
-                toolHeader(title: "Runtime Config")
-                Divider()
+                toolHeader(title: "Runtime Config", subtitle: core.status.title)
+                LGHairlineDivider(inset: 0)
                 if let runtimeConfig = core.runtimeConfig {
-                    YAMLEditor(
-                        text: .constant(runtimeConfig),
-                        hint: "Generated by merging the profile, overrides, and app settings. Refreshes automatically when the core reloads."
-                    )
+                    matteEditorContainer {
+                        YAMLEditor(
+                            text: .constant(runtimeConfig),
+                            hint: "Generated by merging the profile, overrides, and app settings. Refreshes automatically when the core reloads."
+                        )
+                    }
                 } else {
                     ContentUnavailableView(
                         "Core Not Running",
@@ -277,9 +279,19 @@ struct ProfileManagementView: View {
                 Text("Select a profile from the sidebar, or add a new subscription or local config.")
             } actions: {
                 Button("Add Profile") {
+                    pendingPrefillURL = nil
                     isAddSheetPresented = true
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(
+                    LGGlassPillButtonStyle(
+                        isProminent: true,
+                        tint: LG.Accent.blue,
+                        height: LG.ControlHeight.md,
+                        cornerRadius: LG.Radius.sm,
+                        horizontalPadding: LG.Space.lg,
+                        usesNativeGlass: true
+                    )
+                )
             }
         }
     }
@@ -288,69 +300,82 @@ struct ProfileManagementView: View {
         let isReadOnly = profile.subscription != nil
         let isActive = profileStore.selectedName == profile.name
         let isUpdating = profileStore.updatingNames.contains(profile.name)
+        let activeBadgeForeground = LG.Accent.readableEmerald(for: colorScheme)
 
         return VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(verbatim: profile.name)
-                            .font(.headline)
-                            .lineLimit(1)
+            VStack(alignment: .leading, spacing: LG.Space.md) {
+                HStack(spacing: LG.Space.sm) {
+                    Text(verbatim: profile.name)
+                        .font(LG.Typography.titleHero)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .allowsTightening(true)
+                        .truncationMode(.tail)
 
-                        if isActive {
+                    if isActive {
+                        HStack(spacing: 5) {
+                            LGStatusDot(color: LG.Accent.emerald, size: 6)
                             Text("Active")
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(Color.accentColor)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(
-                                    Capsule(style: .continuous)
-                                        .fill(Color.accentColor.opacity(0.14))
+                                .font(LG.Typography.micro)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                                .allowsTightening(true)
+                        }
+                        .foregroundStyle(activeBadgeForeground)
+                        .padding(.horizontal, LG.Space.sm)
+                        .frame(height: LG.ControlHeight.xs)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(LG.Accent.emerald.opacity(colorScheme == .dark ? 0.16 : 0.13))
+                        )
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .strokeBorder(
+                                    LG.Accent.emerald.opacity(
+                                        colorSchemeContrast == .increased ? 0.65 : (colorScheme == .dark ? 0.32 : 0.28)
+                                    ),
+                                    lineWidth: colorSchemeContrast == .increased ? 0.75 : 0.5
                                 )
-                        }
+                        )
+                        .fixedSize()
                     }
-
                     Text(profile.subscription == nil ? ProfileSource.local.title : ProfileSource.subscription.title)
-                        .font(.caption)
+                        .font(LG.Typography.bodySmMedium)
                         .foregroundStyle(.secondary)
+                        .fixedSize()
                 }
 
-                Spacer(minLength: 8)
-
-                Picker("Section", selection: $selectedTab) {
-                    ForEach(ProfileDetailTab.allCases) { tab in
-                        Text(tab.title(isReadOnly: isReadOnly)).tag(tab)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-
-                if profile.subscription != nil {
-                    Button {
-                        Task { await updateProfileWithNotification(profile) }
-                    } label: {
-                        if isUpdating {
-                            ProgressView()
-                                .controlSize(.small)
-                        } else {
-                            Text("Update")
+                HStack(spacing: LG.Space.md) {
+                    LGSegmentedControl(
+                        items: ProfileDetailTab.allCases,
+                        selection: $selectedTab,
+                        height: LG.ControlHeight.sm,
+                        activeTint: LG.Accent.blue,
+                        compact: true,
+                        title: { tab in
+                            tab.title(isReadOnly: isReadOnly)
                         }
+                    )
+                    .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: LG.Space.sm)
+                    if profile.subscription != nil && !isActive {
+                        GlassEffectContainer(spacing: LG.Space.smMd) {
+                            HStack(spacing: LG.Space.smMd) {
+                                profileUpdateButton(profile: profile, isUpdating: isUpdating)
+                                useProfileButton(profile: profile)
+                            }
+                        }
+                    } else if profile.subscription != nil {
+                        profileUpdateButton(profile: profile, isUpdating: isUpdating)
+                    } else if !isActive {
+                        useProfileButton(profile: profile)
                     }
-                    .disabled(isUpdating)
-                }
-
-                if !isActive {
-                    Button("Use Profile") {
-                        profileStore.selectedName = profile.name
-                    }
-                    .buttonStyle(.borderedProminent)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
+            .padding(.horizontal, LG.Space.lg)
+            .padding(.vertical, LG.Space.md)
 
-            Divider()
+            LGHairlineDivider(inset: 0)
 
             switch selectedTab {
             case .info:
@@ -372,17 +397,99 @@ struct ProfileManagementView: View {
         }
     }
 
-    private func toolHeader(title: LocalizedStringKey) -> some View {
-        HStack {
-            Text(title)
-                .font(.headline)
-            Spacer()
+    private func profileUpdateButton(profile: Profile, isUpdating: Bool) -> some View {
+        Button {
+            Task { await updateProfileWithNotification(profile) }
+        } label: {
+            HStack(spacing: 5) {
+                if isUpdating {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(LG.Typography.caption)
+                }
+                Text("Update")
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .allowsTightening(true)
+            }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .buttonStyle(
+            LGGlassPillButtonStyle(
+                height: LG.ControlHeight.sm,
+                horizontalPadding: LG.Space.md,
+                usesNativeGlass: true
+            )
+        )
+        .disabled(isUpdating)
+    }
+
+    private func useProfileButton(profile: Profile) -> some View {
+        Button("Use Profile") {
+            profileStore.selectedName = profile.name
+        }
+        .buttonStyle(
+            LGGlassPillButtonStyle(
+                isProminent: true,
+                tint: LG.Accent.blue,
+                height: LG.ControlHeight.sm,
+                horizontalPadding: LG.Space.md,
+                usesNativeGlass: true
+            )
+        )
+    }
+
+    private func toolHeader<Actions: View>(
+        title: LocalizedStringKey,
+        subtitle: String? = nil,
+        @ViewBuilder actions: () -> Actions = { EmptyView() }
+    ) -> some View {
+        HStack(spacing: LG.Space.md) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(LG.Typography.titleSm)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .allowsTightening(true)
+
+                if let subtitle, !subtitle.isEmpty {
+                    Text(verbatim: subtitle)
+                        .font(LG.Typography.captionRegular)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .allowsTightening(true)
+                }
+            }
+
+            Spacer()
+
+            actions()
+        }
+        .padding(.horizontal, LG.Space.lg)
+        .padding(.vertical, LG.Space.md)
     }
 
     // MARK: - 辅助方法
+
+    private func applyWindowRequest() {
+        if let profileName = windowRequest.profileName, !profileName.isEmpty {
+            selection = .profile(profileName)
+            if windowRequest.openEditTab {
+                selectedTab = .content
+            }
+            windowRequest.profileName = nil
+            windowRequest.openEditTab = false
+        }
+
+        if windowRequest.openAddSheet {
+            pendingPrefillURL = windowRequest.prefillSubscriptionURL
+            windowRequest.openAddSheet = false
+            windowRequest.prefillSubscriptionURL = nil
+            isAddSheetPresented = true
+        }
+    }
 
     private func syncInitialSelection() {
         if selection == nil {
@@ -422,15 +529,38 @@ struct ProfileManagementView: View {
     }
 }
 
+/// 哑光单层阅读/编辑容器：保持 YAML 内容高可读，避免玻璃叠玻璃
+private func matteEditorContainer<Content: View>(
+    topPadding: CGFloat = LG.Space.lg,
+    @ViewBuilder content: () -> Content
+) -> some View {
+    LGInsetCard(cornerRadius: LG.Radius.lg, padding: 0) {
+        content()
+            .clipShape(RoundedRectangle(cornerRadius: LG.Radius.lg, style: .continuous))
+    }
+    .padding(.top, topPadding)
+    .padding(.horizontal, LG.Space.lg)
+    .padding(.bottom, LG.Space.lg)
+}
+
 // MARK: - 详情页签：基本信息
 
 private struct ProfileInfoTab: View {
+    private enum Field: Hashable {
+        case name
+        case subscriptionURL
+    }
+
     let profile: Profile
     let onRenamed: (String) -> Void
     let onRequestDelete: () -> Void
 
     @Environment(ProfileStore.self) private var profileStore
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
+    @FocusState private var focusedField: Field?
     @State private var newName: String
     @State private var urlString: String
     @State private var isSaving = false
@@ -469,6 +599,14 @@ private struct ProfileInfoTab: View {
         isSaving || profileStore.updatingNames.contains(profile.name)
     }
 
+    private var isDownloading: Bool {
+        profileStore.updatingNames.contains(profile.name) || (isSaving && changedURL != nil)
+    }
+
+    private var errorTextColor: Color {
+        LG.Accent.readableCoral(for: colorScheme)
+    }
+
     private var canSave: Bool {
         guard !isBusy, !trimmedName.isEmpty else { return false }
         if profile.subscription != nil, subscriptionURL == nil { return false }
@@ -477,77 +615,179 @@ private struct ProfileInfoTab: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Form {
-                LabeledContent("Type", value: profile.subscription == nil ? ProfileSource.local.title : ProfileSource.subscription.title)
+            ScrollView {
+                VStack(alignment: .leading, spacing: LG.Space.md) {
+                    LGInsetCard(cornerRadius: LG.Radius.lg, padding: 0) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            infoRow(title: "Name") {
+                                inputFieldBox(isFocused: focusedField == .name) {
+                                    TextField("", text: $newName, prompt: Text("Required, also used as the file name"))
+                                        .textFieldStyle(.plain)
+                                        .font(LG.Typography.bodyRegular)
+                                        .focused($focusedField, equals: .name)
+                                }
+                            }
 
-                TextField("Name", text: $newName, prompt: Text("Required, also used as the file name"))
+                            if let subscription = profile.subscription {
+                                LGHairlineDivider(inset: LG.Space.smMd)
 
-                if let subscription = profile.subscription {
-                    TextField("Subscription URL", text: $urlString, prompt: Text(verbatim: "https://"))
+                                infoRow(title: "Subscription URL") {
+                                    inputFieldBox(isFocused: focusedField == .subscriptionURL) {
+                                        TextField("", text: $urlString, prompt: Text(verbatim: "https://"))
+                                            .textFieldStyle(.plain)
+                                            .font(LG.Typography.bodyRegular)
+                                            .focused($focusedField, equals: .subscriptionURL)
+                                    }
+                                }
 
-                    if errorMessage == nil, let subscriptionValidationHint {
-                        Text(subscriptionValidationHint)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
+                                if errorMessage == nil, let subscriptionValidationHint {
+                                    LGHairlineDivider(inset: LG.Space.smMd)
 
-                    Picker("Auto Update", selection: Binding(
-                        get: { subscription.interval },
-                        set: { profileStore.setInterval($0, of: profile) }
-                    )) {
-                        // 订阅建议的间隔可能不在预设选项中
-                        let options = Subscription.autoUpdateIntervals.contains(subscription.interval)
-                            ? Subscription.autoUpdateIntervals
-                            : Subscription.autoUpdateIntervals + [subscription.interval]
-                        ForEach(options, id: \.self) { interval in
-                            Text(Subscription.intervalTitle(of: interval)).tag(interval)
+                                    HStack(spacing: LG.Space.sm) {
+                                        Image(systemName: "exclamationmark.circle.fill")
+                                            .font(LG.Typography.bodySm)
+                                            .foregroundStyle(errorTextColor)
+                                        Text(subscriptionValidationHint)
+                                            .font(LG.Typography.caption)
+                                            .foregroundStyle(errorTextColor)
+                                    }
+                                    .padding(.horizontal, LG.Space.md)
+                                    .padding(.vertical, LG.Space.sm)
+                                }
+
+                                LGHairlineDivider(inset: LG.Space.smMd)
+
+                                infoRow(title: "Auto Update") {
+                                    Picker("Auto Update", selection: Binding(
+                                        get: { subscription.interval },
+                                        set: { profileStore.setInterval($0, of: profile) }
+                                    )) {
+                                        // 订阅建议的间隔可能不在预设选项中
+                                        let options = Subscription.autoUpdateIntervals.contains(subscription.interval)
+                                            ? Subscription.autoUpdateIntervals
+                                            : Subscription.autoUpdateIntervals + [subscription.interval]
+                                        ForEach(options, id: \.self) { interval in
+                                            Text(Subscription.intervalTitle(of: interval)).tag(interval)
+                                        }
+                                    }
+                                    .labelsHidden()
+                                    .fixedSize()
+                                }
+
+                                LGHairlineDivider(inset: LG.Space.smMd)
+
+                                infoRow(title: "Last Updated") {
+                                    Text(subscription.updatedAt.formatted(date: .numeric, time: .shortened))
+                                        .font(LG.Typography.bodyRegular.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+
+                                if let next = subscription.nextUpdate {
+                                    LGHairlineDivider(inset: LG.Space.smMd)
+                                    infoRow(title: "Next Scheduled Update") {
+                                        Text(next, format: .dateTime.year().month().day().hour().minute())
+                                            .font(LG.Typography.bodyRegular.monospacedDigit())
+                                    }
+                                }
+                            }
                         }
                     }
+                    .disabled(isBusy)
 
-                    LabeledContent("Last Updated", value: subscription.updatedAt.formatted(date: .numeric, time: .shortened))
-                }
+                    Button {
+                        ProfileDirectory.open(selecting: profile.fileURL)
+                    } label: {
+                        HStack(spacing: LG.Space.sm) {
+                            Image(systemName: "folder")
+                            Text(verbatim: (profile.fileURL.path as NSString).abbreviatingWithTildeInPath)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer(minLength: LG.Space.xs)
+                            Text("Show in Finder")
+                                .foregroundStyle(LG.Accent.readableBlue(for: colorScheme))
+                                .fixedSize()
+                        }
+                        .font(LG.Typography.bodySmMedium)
+                        .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(LGCardRowButtonStyle())
+                    .help(profile.fileURL.path)
 
-                if let errorMessage {
-                    Text(errorMessage)
-                        .foregroundStyle(.red)
+                    if let errorMessage {
+                        LGInsetCard(cornerRadius: LG.Radius.md, padding: LG.Space.smMd, accentTint: LG.Accent.coral) {
+                            HStack(alignment: .top, spacing: LG.Space.sm) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(LG.Typography.body)
+                                    .foregroundStyle(errorTextColor)
+                                    .padding(.top, 1)
+
+                                Text(errorMessage)
+                                    .font(LG.Typography.caption)
+                                    .foregroundStyle(errorTextColor)
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
                 }
+                .frame(maxWidth: 560, alignment: .leading)
+                .padding(LG.Space.xl)
+                .frame(maxWidth: .infinity)
             }
-            .formStyle(.grouped)
-            .disabled(isBusy)
+            .lgScrollEdgeFade()
 
-            Divider()
+            LGHairlineDivider(inset: 0)
 
-            HStack {
-                Button("Show in Finder") {
-                    ProfileDirectory.open(selecting: profile.fileURL)
-                }
+            HStack(spacing: LG.Space.smMd) {
+                Button("Delete Profile…", role: .destructive, action: onRequestDelete)
+                    .foregroundStyle(LG.Accent.readableCoral(for: colorScheme))
+                    .buttonStyle(LGCardRowButtonStyle(expandsWidth: false))
+                    .disabled(isBusy)
 
-                Button("Delete Profile…", role: .destructive) {
-                    onRequestDelete()
-                }
-                .disabled(isBusy)
-
-                Spacer()
+                Spacer(minLength: LG.Space.sm)
 
                 if isBusy {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("Downloading…")
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: LG.Space.sm) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text(isDownloading ? "Downloading…" : "Saving…")
+                            .font(LG.Typography.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .allowsTightening(true)
+                    }
                 } else if isSavedIndicatorVisible {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                    Text("Saved")
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: LG.Space.xs) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(LG.Typography.bodySm)
+                            .foregroundStyle(LG.Accent.readableEmerald(for: colorScheme))
+                        Text("Saved")
+                            .font(LG.Typography.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .allowsTightening(true)
+                    }
                 }
 
                 Button("Save") {
                     Task { await save() }
                 }
+                .buttonStyle(
+                    LGGlassPillButtonStyle(
+                        isProminent: true,
+                        tint: LG.Accent.blue,
+                        height: LG.ControlHeight.sm,
+                        horizontalPadding: LG.Space.lg,
+                        usesNativeGlass: true
+                    )
+                )
                 .keyboardShortcut("s")
                 .disabled(!canSave)
             }
-            .padding()
+            .padding(.horizontal, LG.Space.lg)
+            .padding(.vertical, LG.Space.md)
         }
         .onChange(of: newName) {
             errorMessage = nil
@@ -557,6 +797,47 @@ private struct ProfileInfoTab: View {
             errorMessage = nil
             isSavedIndicatorVisible = false
         }
+    }
+
+    private func inputFieldBox<Content: View>(
+        isFocused: Bool,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        let shape = RoundedRectangle(cornerRadius: LG.Radius.xs, style: .continuous)
+        return content()
+            .padding(.horizontal, LG.Space.smMd)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: LG.ControlHeight.sm)
+            .background(
+                shape.fill(LG.Surface.inputField(for: colorScheme, reduceTransparency: reduceTransparency))
+            )
+            .clipShape(shape)
+            .overlay {
+                if !isFocused {
+                    shape.strokeBorder(
+                        LG.Border.cardSubtle(for: colorScheme, contrast: colorSchemeContrast),
+                        lineWidth: colorSchemeContrast == .increased ? 0.75 : 0.5
+                    )
+                }
+            }
+            .lgInputFocusBorder(isFocused: isFocused, cornerRadius: LG.Radius.xs)
+    }
+
+    private func infoRow<Content: View>(title: LocalizedStringKey, @ViewBuilder content: () -> Content) -> some View {
+        HStack(alignment: .center, spacing: LG.Space.md) {
+            Text(title)
+                .font(LG.Typography.body)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .allowsTightening(true)
+                .frame(width: 96, alignment: .leading)
+
+            content()
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, LG.Space.md)
+        .padding(.vertical, LG.Space.smMd)
     }
 
     /// 先检查新名称，再在原名称下更新订阅，最后重命名，避免订阅已更新而名称不可用
@@ -595,6 +876,8 @@ private struct ProfileContentTab: View {
 
     @Environment(CoreManager.self) private var core
     @Environment(ProfileStore.self) private var profileStore
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     @State private var text = ""
     @State private var savedText = ""
@@ -618,13 +901,68 @@ private struct ProfileContentTab: View {
             if let loadError {
                 ContentUnavailableView("Unable to Open Profile", systemImage: "exclamationmark.triangle", description: Text(loadError))
             } else if isLoaded {
-                YAMLEditor(
-                    text: $text,
-                    hint: hint,
-                    hasChanges: text != savedText,
-                    onRevert: { text = savedText },
-                    save: saveAction
-                )
+                let badgeTint = isReadOnly ? LG.Accent.amber : LG.Accent.emerald
+                let badgeForeground = isReadOnly
+                    ? LG.Accent.readableAmber(for: colorScheme)
+                    : LG.Accent.readableEmerald(for: colorScheme)
+
+                VStack(spacing: 0) {
+                    HStack(spacing: LG.Space.sm) {
+                        Text(verbatim: profile.fileURL.lastPathComponent)
+                            .font(LG.Typography.monoBody)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+
+                        Text(isReadOnly ? "Read-only" : "Editable")
+                            .font(LG.Typography.micro)
+                            .foregroundStyle(badgeForeground)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .allowsTightening(true)
+                            .padding(.horizontal, LG.Space.sm)
+                            .frame(height: LG.ControlHeight.xs)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(badgeTint.opacity(colorScheme == .dark ? 0.16 : 0.14))
+                            )
+                            .overlay(
+                                Capsule(style: .continuous)
+                                    .strokeBorder(
+                                        badgeTint.opacity(
+                                            colorSchemeContrast == .increased ? 0.65 : (colorScheme == .dark ? 0.32 : 0.28)
+                                        ),
+                                        lineWidth: colorSchemeContrast == .increased ? 0.75 : 0.5
+                                    )
+                            )
+                            .fixedSize()
+
+                        Spacer()
+
+                        Button("Show in Finder") {
+                            ProfileDirectory.open(selecting: profile.fileURL)
+                        }
+                        .buttonStyle(
+                            LGGlassPillButtonStyle(
+                                height: LG.ControlHeight.sm,
+                                horizontalPadding: LG.Space.md,
+                                usesNativeGlass: true
+                            )
+                        )
+                    }
+                    .padding(.horizontal, LG.Space.lg)
+                    .padding(.top, LG.Space.md)
+
+                    matteEditorContainer(topPadding: LG.Space.smMd) {
+                        YAMLEditor(
+                            text: $text,
+                            hint: hint,
+                            hasChanges: text != savedText,
+                            onRevert: { text = savedText },
+                            save: saveAction
+                        )
+                    }
+                }
             } else {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -679,13 +1017,15 @@ private struct ProfileOverrideTab: View {
     }
 
     var body: some View {
-        YAMLEditor(
-            text: $text,
-            hint: ConfigOverride.profile(profile.name).hint,
-            hasChanges: text != savedText,
-            onRevert: { text = savedText },
-            save: save
-        )
+        matteEditorContainer {
+            YAMLEditor(
+                text: $text,
+                hint: ConfigOverride.profile(profile.name).hint,
+                hasChanges: text != savedText,
+                onRevert: { text = savedText },
+                save: save
+            )
+        }
     }
 
     private func save() async throws {
@@ -712,13 +1052,15 @@ private struct GlobalOverrideEditor: View {
     }
 
     var body: some View {
-        YAMLEditor(
-            text: $text,
-            hint: ConfigOverride.global.hint,
-            hasChanges: text != savedText,
-            onRevert: { text = savedText },
-            save: save
-        )
+        matteEditorContainer {
+            YAMLEditor(
+                text: $text,
+                hint: ConfigOverride.global.hint,
+                hasChanges: text != savedText,
+                onRevert: { text = savedText },
+                save: save
+            )
+        }
     }
 
     private func save() async throws {

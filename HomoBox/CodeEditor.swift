@@ -14,6 +14,7 @@ struct CodeEditorView: View {
     var onRevert: (() -> Void)?
     var save: (() async throws -> Void)?
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isSaving = false
     @State private var isSavedIndicatorVisible = false
     @State private var errorMessage: String?
@@ -23,57 +24,102 @@ struct CodeEditorView: View {
             CodeTextView(text: $text, isEditable: save != nil && !isSaving)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            Divider()
+            LGHairlineDivider(inset: 0)
 
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .center, spacing: LG.Space.smMd) {
                 if isSaving {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("Validating…")
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: LG.Space.sm) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("Validating…")
+                            .font(LG.Typography.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .allowsTightening(true)
+                    }
                 } else if let errorMessage {
                     Text(errorMessage)
-                        .foregroundStyle(.red)
+                        .font(LG.Typography.bodySm)
+                        .foregroundStyle(LG.Accent.readableCoral(for: colorScheme))
                         .lineLimit(3)
                         .textSelection(.enabled)
                 } else if isSavedIndicatorVisible {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                    Text("Saved")
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: LG.Space.xs) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(LG.Typography.bodySm)
+                            .foregroundStyle(LG.Accent.readableEmerald(for: colorScheme))
+                        Text("Saved")
+                            .font(LG.Typography.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .allowsTightening(true)
+                    }
                 } else {
                     Text(hint)
+                        .font(LG.Typography.caption)
                         .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.85)
+                        .allowsTightening(true)
                 }
 
-                Spacer()
+                Spacer(minLength: LG.Space.sm)
 
                 if let save {
-                    if let format {
-                        Button("Format") {
-                            performFormat(format)
+                    // 处于 LGInsetCard 内嵌卡内部，所有按钮严格 usesNativeGlass: false 避免玻璃叠玻璃
+                    HStack(spacing: LG.Space.sm) {
+                        if let format {
+                            Button("Format") {
+                                performFormat(format)
+                            }
+                            .buttonStyle(
+                                LGGlassPillButtonStyle(
+                                    height: LG.ControlHeight.sm,
+                                    horizontalPadding: LG.Space.md,
+                                    usesNativeGlass: false
+                                )
+                            )
+                            .keyboardShortcut("f", modifiers: [.shift, .option])
+                            .disabled(isSaving)
                         }
-                        .keyboardShortcut("f", modifiers: [.shift, .option])
-                        .disabled(isSaving)
-                    }
 
-                    if let onRevert {
-                        Button("Revert") {
-                            errorMessage = nil
-                            isSavedIndicatorVisible = false
-                            onRevert()
+                        if let onRevert {
+                            Button("Revert") {
+                                errorMessage = nil
+                                isSavedIndicatorVisible = false
+                                onRevert()
+                            }
+                            .buttonStyle(
+                                LGGlassPillButtonStyle(
+                                    height: LG.ControlHeight.sm,
+                                    horizontalPadding: LG.Space.md,
+                                    usesNativeGlass: false
+                                )
+                            )
+                            .disabled(!hasChanges || isSaving)
                         }
+
+                        Button("Save") {
+                            Task { await performSave(save) }
+                        }
+                        .buttonStyle(
+                            LGGlassPillButtonStyle(
+                                isProminent: true,
+                                tint: LG.Accent.blue,
+                                height: LG.ControlHeight.sm,
+                                horizontalPadding: LG.Space.lg,
+                                usesNativeGlass: false
+                            )
+                        )
+                        .keyboardShortcut("s")
                         .disabled(!hasChanges || isSaving)
                     }
-
-                    Button("Save") {
-                        Task { await performSave(save) }
-                    }
-                    .keyboardShortcut("s")
-                    .disabled(!hasChanges || isSaving)
                 }
             }
-            .padding()
+            .padding(.horizontal, LG.Space.md)
+            .padding(.vertical, LG.Space.smMd)
         }
         .onChange(of: text) {
             errorMessage = nil
@@ -116,12 +162,17 @@ private struct CodeTextView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let scrollView = NSTextView.scrollableTextView()
+        scrollView.drawsBackground = false
+        scrollView.borderType = .noBorder
+        scrollView.hasVerticalScroller = true
+
         let textView = scrollView.documentView as! NSTextView
         textView.delegate = context.coordinator
         textView.string = text
         textView.isEditable = isEditable
+        textView.drawsBackground = false
         textView.font = .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
-        textView.textContainerInset = NSSize(width: 8, height: 8)
+        textView.textContainerInset = NSSize(width: LG.Space.md, height: LG.Space.smMd)
         textView.isRichText = false
         textView.allowsUndo = true
         textView.isAutomaticQuoteSubstitutionEnabled = false

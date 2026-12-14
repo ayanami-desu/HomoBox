@@ -2,32 +2,78 @@
 //  MenuBarView.swift
 //  HomoBox
 //
+//  菜单栏主壳体：顶栏状态与模式切换、4 个一级 Tab、单页前进/后退导航与常驻底栏
+//
 
 import AppKit
 import SwiftUI
 
-/// 每一级悬浮级联菜单的内容视图：
-/// - 高度严格贴合本级条目数量，仅超长列表才启用滚动
-/// - 鼠标悬浮带 `›` 的条目向侧边弹出下级浮窗，单选后只关闭当前级浮窗、保留父级打开
-struct MenuLevelView: View {
-    let level: Int
-    let route: MenuRoute?
+/// 一级菜单栏页签
+enum MenuTab: String, CaseIterable, Identifiable {
+    case overview
+    case proxyGroups
+    case profiles
+    case logs
 
+    var id: Self { self }
+
+    var localizedTitle: String {
+        switch self {
+        case .overview: String(localized: "Overview")
+        case .proxyGroups: String(localized: "Proxy Groups")
+        case .profiles: String(localized: "Profile")
+        case .logs: String(localized: "Logs")
+        }
+    }
+
+    var orderIndex: Int {
+        switch self {
+        case .overview: 0
+        case .proxyGroups: 1
+        case .profiles: 2
+        case .logs: 3
+        }
+    }
+}
+
+/// 单页前进/后退二级路由
+enum MenuSubRoute: Hashable {
+    case groupDetail(String)
+    case proxyProviders
+    case ruleProviders
+    case coreManagement
+    case settings
+}
+
+/// 菜单栏面板唯一根视图，由 MenuPanelController 挂载在 400 × 600pt 无边框透明 NSPanel 中
+struct MenuBarRootView: View {
     var core: CoreManager
+    var monitor: CoreMonitor
     var profileStore: ProfileStore
     var coreVersion: CoreVersionMonitor
     var launchAtLogin: LaunchAtLogin
-    var coordinator: MenuCoordinator
+    var coordinator: MenuPanelCoordinator
 
-    private var coreIcon: Image {
-        Image(core.isTunEnabled ? .menuBarIconTun : .menuBarIcon)
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @State private var activeTab: MenuTab = .overview
+    @State private var tabTransitionDirection: Int = 1
+    @State private var pushStack: [MenuSubRoute] = []
+    @State private var isPushingRoute = true
+    @State private var isHeaderHovered = false
+
+    private var currentSubRoute: MenuSubRoute? {
+        pushStack.last
     }
 
     private var statusColor: Color {
         switch core.status {
-        case .running: .green
-        case .starting: .orange
-        case .failed: .red
+        case .running: LG.Accent.emerald
+        case .starting: LG.Accent.amber
+        case .failed: LG.Accent.coral
         case .stopped: .secondary
         }
     }
@@ -39,1157 +85,529 @@ struct MenuLevelView: View {
         return core.status.title
     }
 
-    private var appVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
-    }
-
-    private var panelWidth: CGFloat {
-        switch route {
-        case nil: 276
-        case .proxyGroups: 504
-        case .profiles: 248
-        case .core: 252
-        case .settings: 252
+    private func selectTab(_ tab: MenuTab) {
+        guard tab != activeTab else { return }
+        tabTransitionDirection = tab.orderIndex >= activeTab.orderIndex ? 1 : -1
+        withAnimation(reduceMotion ? nil : LG.Motion.disclosure) {
+            activeTab = tab
         }
     }
 
     var body: some View {
-        Group {
-            switch route {
-            case nil:
-                rootMenu
-            case .proxyGroups:
-                ProxyGroupsSplitMenu(core: core)
-            case .profiles:
-                profilesMenu
-            case .core:
-                coreMenu
-            case .settings:
-                settingsMenu
+        LGPanelShell(pointerX: coordinator.pointerX) {
+            VStack(spacing: 0) {
+                headerArea
+                LGHairlineDivider(inset: 0)
+                contentArea
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                LGHairlineDivider(inset: 0)
+                bottomBar
             }
         }
-        .padding(6)
-        .frame(width: panelWidth)
-        .fixedSize(horizontal: false, vertical: true)
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(.primary.opacity(0.12), lineWidth: 0.5)
-        )
-        .onHover { isHovering in
-            if isHovering {
-                coordinator.hoverPanel(atLevel: level)
-            }
-        }
-    }
-
-    // MARK: - 一级主菜单
-
-    private var rootMenu: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            MenuHeaderSubmenuRow(
-                isActive: coordinator.isRouteActive(.core, atParentLevel: level),
-                onHoverOpen: { coordinator.hoverSubmenu(.core, fromLevel: level, rowScreenRect: $0) },
-                onClickOpen: { coordinator.openSubmenu(.core, fromLevel: level, rowScreenRect: $0) }
-            ) {
-                statusHeader
-            }
-
-            MenuDivider()
-
-            MenuSegmentedBar(onHoverEnter: { coordinator.hoverPlainRow(atLevel: level) }) {
-                ForEach(ProxyMode.allCases) { mode in
-                    MenuSegmentedToggleButton(
-                        verbatimTitle: mode.title,
-                        isActive: core.mode == mode
-                    ) {
-                        core.mode = mode
-                    }
-                }
-            }
-            .padding(.bottom, 2)
-
-            MenuSegmentedBar(onHoverEnter: { coordinator.hoverPlainRow(atLevel: level) }) {
-                MenuSegmentedToggleButton(
-                    title: "TUN Mode",
-                    isActive: core.isTunEnabled
-                ) {
-                    core.setTunEnabled(!core.isTunEnabled)
-                }
-
-                MenuSegmentedToggleButton(
-                    title: "System Proxy",
-                    isActive: core.isSystemProxyEnabled
-                ) {
-                    core.setSystemProxyEnabled(!core.isSystemProxyEnabled)
-                }
-
-                MenuSegmentedToggleButton(
-                    title: "Off",
-                    isActive: !core.isTunEnabled && !core.isSystemProxyEnabled,
-                    isNeutralActive: true
-                ) {
-                    core.disableProxies()
-                }
-            }
-            .padding(.bottom, 2)
-
-            MenuSubmenuRow(
-                title: "Proxy Groups",
-                systemImage: "point.3.connected.trianglepath.dotted",
-                isActive: coordinator.isRouteActive(.proxyGroups, atParentLevel: level),
-                onHoverOpen: { coordinator.hoverSubmenu(.proxyGroups, fromLevel: level, rowScreenRect: $0) },
-                onClickOpen: { coordinator.openSubmenu(.proxyGroups, fromLevel: level, rowScreenRect: $0) }
-            )
-            .disabled(core.proxyGroups.isEmpty)
-
-            MenuDivider()
-
-            MenuSubmenuRow(
-                title: "Profile",
-                systemImage: "doc.text",
-                value: profileStore.selected?.displayName ?? String(localized: "None"),
-                isActive: coordinator.isRouteActive(.profiles, atParentLevel: level),
-                onHoverOpen: { coordinator.hoverSubmenu(.profiles, fromLevel: level, rowScreenRect: $0) },
-                onClickOpen: { coordinator.openSubmenu(.profiles, fromLevel: level, rowScreenRect: $0) }
-            )
-
-            MenuDivider()
-
-            HStack(spacing: 4) {
-                MenuActionRow(
-                    title: "Dashboard",
-                    systemImage: "arrow.up.forward.app",
-                    onHoverEnter: { coordinator.hoverPlainRow(atLevel: level) }
-                ) {
-                    core.openPanel()
-                    coordinator.closeAll()
-                }
-                .disabled(core.status != .running || core.isUpdatingPanel)
-                .frame(minWidth: 0, maxWidth: .infinity)
-
-                Divider()
-                    .frame(height: 16)
-
-                MenuActionRow(
-                    title: "Log",
-                    systemImage: "terminal",
-                    onHoverEnter: { coordinator.hoverPlainRow(atLevel: level) }
-                ) {
-                    coordinator.openAppWindow(id: CoreLogView.windowID)
-                }
-                .frame(minWidth: 0, maxWidth: .infinity)
-            }
-
-            MenuDivider()
-
-            MenuSubmenuRow(
-                title: "More",
-                systemImage: "gearshape",
-                isActive: coordinator.isRouteActive(.settings, atParentLevel: level),
-                onHoverOpen: { coordinator.hoverSubmenu(.settings, fromLevel: level, rowScreenRect: $0) },
-                onClickOpen: { coordinator.openSubmenu(.settings, fromLevel: level, rowScreenRect: $0) }
-            )
-        }
-    }
-
-    private var statusHeader: some View {
-        HStack(spacing: 10) {
-            coreIcon
-                .resizable()
-                .scaledToFit()
-                .frame(width: 18, height: 18)
-                .foregroundStyle(core.status == .running ? Color.accentColor : Color.primary)
-                .frame(width: 30, height: 30)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(core.status == .running ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.07))
-                )
-
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(verbatim: "mihomo")
-                        .font(.system(size: 13, weight: .semibold))
-                        .lineLimit(1)
-
-                    if let version = coreVersion.version {
-                        Text(verbatim: version)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                }
-
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(statusColor)
-                        .frame(width: 6, height: 6)
-
-                    Text(verbatim: statusSubtitle)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-            }
-        }
-        .padding(.vertical, 4)
-    }
-
-    // MARK: - 二级：配置管理
-
-    private var profilesMenu: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            if profileStore.profiles.isEmpty {
-                emptyRow("None")
-            } else {
-                boundedList(itemCount: profileStore.profiles.count, maxHeight: 280) {
-                    ForEach(profileStore.profiles) { profile in
-                        profileRow(profile)
-                    }
-                }
-            }
-
-            MenuDivider()
-
-            MenuActionRow(
-                title: "Manage Profiles…",
-                systemImage: "slider.horizontal.3",
-                onHoverEnter: { coordinator.hoverPlainRow(atLevel: level) }
-            ) {
-                coordinator.openAppWindow(id: ProfileManagementView.windowID)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func profileRow(_ profile: Profile) -> some View {
-        let selectionRow = MenuSelectionRow(
-            verbatimTitle: profile.displayName,
-            isSelected: profileStore.selectedName == profile.name,
-            isDimmedTitle: profile.isDeleted,
-            onHoverEnter: { coordinator.hoverPlainRow(atLevel: level) }
-        ) {
-            profileStore.selectedName = profile.name
-            coordinator.closeLevel(level)
-        }
-
-        if profile.subscription != nil, !profile.isDeleted {
-            let isUpdating = profileStore.updatingNames.contains(profile.name)
-            HStack(spacing: 4) {
-                selectionRow
-
-                MenuIconButton(
-                    systemImage: "arrow.triangle.2.circlepath",
-                    help: isUpdating ? "Updating Profile…" : "Update Profile",
-                    isLoading: isUpdating
-                ) {
-                    let store = profileStore
-                    Task { await Self.updateProfile(profile, in: store) }
-                }
-                .disabled(isUpdating)
-                .onHover { if $0 { coordinator.hoverPlainRow(atLevel: level) } }
-            }
-        } else {
-            selectionRow
-        }
-    }
-
-    // MARK: - 二级：内核管理
-
-    private var coreMenu: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            MenuActionRow(
-                title: core.isUpdatingCore ? "Updating Core…" : "Update Core",
-                systemImage: "arrow.down.circle",
-                isLoading: core.isUpdatingCore
-            ) {
-                core.updateCore(currentVersion: coreVersion.version)
-            }
-            .disabled(core.isUpdatingCore)
-
-            MenuActionRow(
-                title: "Restart Core",
-                systemImage: "arrow.clockwise"
-            ) {
-                core.restart()
-            }
-            .disabled(profileStore.selected == nil || core.isUpdatingCore)
-
-            MenuActionRow(
-                title: "Open Core Folder",
-                systemImage: "folder"
-            ) {
-                CoreDirectory.open()
-                coordinator.closeAll()
-            }
-        }
-    }
-
-    // MARK: - 二级：更多
-
-    private var settingsMenu: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            MenuToggleRow(
-                title: "IPv6",
-                systemImage: "network",
-                isOn: Binding(get: { core.isIPv6Enabled }, set: { core.setIPv6Enabled($0) }),
-                onHoverEnter: { coordinator.hoverPlainRow(atLevel: level) }
-            )
-
-            MenuActionRow(
-                title: "Close All Connections",
-                systemImage: "xmark.circle",
-                onHoverEnter: { coordinator.hoverPlainRow(atLevel: level) }
-            ) {
-                core.closeAllConnections()
-            }
-            .disabled(core.status != .running)
-
-            MenuDivider()
-
-            MenuToggleRow(
-                title: "Launch at Login",
-                systemImage: "power",
-                isOn: Binding(get: { launchAtLogin.isEnabled }, set: { launchAtLogin.setEnabled($0) }),
-                onHoverEnter: { coordinator.hoverPlainRow(atLevel: level) }
-            )
-
-            MenuActionRow(
-                title: core.isUpdatingPanel ? "Downloading Dashboard…" : "Update Dashboard",
-                systemImage: "arrow.down.circle",
-                isLoading: core.isUpdatingPanel,
-                onHoverEnter: { coordinator.hoverPlainRow(atLevel: level) }
-            ) {
-                core.updatePanel()
-            }
-            .disabled(core.status != .running || core.isUpdatingPanel)
-
-            MenuInfoRow(
-                title: "App Version",
-                systemImage: "info.circle",
-                value: appVersion
-            )
-            .onHover { if $0 { coordinator.hoverPlainRow(atLevel: level) } }
-
-            MenuDivider()
-
-            MenuActionRow(
-                title: "Restart HomoBox",
-                systemImage: "arrow.clockwise",
-                onHoverEnter: { coordinator.hoverPlainRow(atLevel: level) }
-            ) {
-                coordinator.closeAll()
-                AppDelegate.relaunch(stopping: core)
-            }
-
-            MenuActionRow(
-                title: "Quit HomoBox",
-                systemImage: "rectangle.portrait.and.arrow.right",
-                trailingText: "⌘Q",
-                isTrailingSubtle: true,
-                onHoverEnter: { coordinator.hoverPlainRow(atLevel: level) }
-            ) {
-                coordinator.closeAll()
-                NSApplication.shared.terminate(nil)
-            }
-        }
+        .frame(width: 400)
         .onAppear {
-            launchAtLogin.refresh()
+            registerCoordinatorCallbacks()
+            syncLogsActivity()
+        }
+        .onChange(of: activeTab) {
+            syncLogsActivity()
+        }
+        .onChange(of: pushStack) {
+            syncLogsActivity()
+        }
+        .onChange(of: coordinator.isPanelOpen) {
+            syncLogsActivity()
         }
     }
 
-    // MARK: - 辅助方法
+    // MARK: - 顶栏区域（一级页签 vs 二级页返回栏）
 
-    /// 精确按条目数决定是否启用滚动：条数少时直接渲染零多余高度，超过上限时滚动
     @ViewBuilder
-    private func boundedList<Content: View>(
-        itemCount: Int,
-        maxHeight: CGFloat,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        let naturalHeight = CGFloat(itemCount) * 28 + CGFloat(max(0, itemCount - 1)) * 2
-        if naturalHeight <= maxHeight {
-            VStack(alignment: .leading, spacing: 2) {
-                content()
-            }
-        } else {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 2) {
-                    content()
-                }
-            }
-            .frame(height: maxHeight)
-        }
-    }
-
-    private func emptyRow(_ title: LocalizedStringKey) -> some View {
-        Text(title)
-            .font(.system(size: 12))
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: .center)
-            .padding(.vertical, 8)
-    }
-
-    private static func updateProfile(_ profile: Profile, in store: ProfileStore) async {
-        do {
-            try await store.update(profile)
-            Notifier.post(id: "profile", title: "Profile Updated", body: profile.name)
-        } catch {
-            Notifier.post(id: "profile", title: "Failed to Update Profile", body: error.localizedDescription)
-        }
-    }
-}
-
-// MARK: - 二级：策略组与节点双栏面板
-
-private struct ProxyGroupsSplitMenu: View {
-    private static let rowHeight: CGFloat = 28
-    private static let rowSpacing: CGFloat = 2
-    private static let maxColumnHeight: CGFloat = 400
-
-    var core: CoreManager
-
-    @State private var selectedGroupName: String?
-    @State private var hoverSwitchTask: Task<Void, Never>?
-    @State private var peakRowCount = 0
-
-    private var activeGroup: ProxyGroup? {
-        core.proxyGroups.first { $0.name == selectedGroupName } ?? core.proxyGroups.first
-    }
-
-    /// 留出余量并按 3 行为一档向上取整，降低切组时的缩放频率
-    private var currentTargetRowCount: Int {
-        let currentMembers = activeGroup?.members.count ?? 0
-        let rawCount = max(core.proxyGroups.count, currentMembers)
-        guard rawCount > 0 else { return 0 }
-        return ((rawCount + 3) / 3) * 3
-    }
-
-    /// 会话内高度只增不减，避免在中间滑过多个策略组时反复伸缩重算
-    private var columnHeight: CGFloat {
-        let effectiveRows = max(peakRowCount, currentTargetRowCount)
-        return min(Self.maxColumnHeight, naturalHeight(for: effectiveRows))
-    }
-
-    var body: some View {
+    private var headerArea: some View {
         Group {
-            if core.proxyGroups.isEmpty {
-                Text("None")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.vertical, 8)
+            if let route = currentSubRoute {
+                subRouteHeader(route)
             } else {
-                HStack(alignment: .top, spacing: 6) {
-                    groupColumn(height: columnHeight)
-                        .frame(width: 208)
-
-                    Divider()
-                        .frame(height: max(0, columnHeight - 8))
-                        .padding(.vertical, 4)
-
-                    nodeColumn(for: activeGroup, height: columnHeight)
-                        .frame(minWidth: 0, maxWidth: .infinity)
-                }
+                rootHeader
             }
         }
-        .onAppear {
-            peakRowCount = max(peakRowCount, currentTargetRowCount)
-        }
-        .onChange(of: currentTargetRowCount) { _, newValue in
-            if newValue > peakRowCount {
-                peakRowCount = newValue
-            }
-        }
-        .onDisappear {
-            hoverSwitchTask?.cancel()
-            hoverSwitchTask = nil
-        }
+        .padding(.horizontal, LG.Space.md)
+        .padding(.top, LG.Space.smMd)
+        .padding(.bottom, LG.Space.sm)
     }
 
-    @ViewBuilder
-    private func groupColumn(height: CGFloat) -> some View {
-        let list = VStack(alignment: .leading, spacing: Self.rowSpacing) {
-            ForEach(core.proxyGroups) { group in
-                let isSelected = activeGroup?.name == group.name
+    private var rootHeader: some View {
+        VStack(spacing: LG.Space.sm) {
+            HStack(spacing: LG.Space.sm) {
                 Button {
-                    hoverSwitchTask?.cancel()
-                    hoverSwitchTask = nil
-                    selectedGroupName = group.name
+                    pushRoute(.coreManagement)
                 } label: {
-                    HStack(spacing: 6) {
-                        Text(verbatim: group.name)
-                            .font(.system(size: 13))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(spacing: LG.Space.sm) {
+                        coreAppBadge
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: LG.Space.xs) {
+                                Text(verbatim: "mihomo")
+                                    .font(LG.Typography.cta)
+                                Image(systemName: "chevron.right")
+                                    .font(LG.Typography.caption)
+                                    .foregroundStyle(isHeaderHovered ? LG.Accent.readableBlue(for: colorScheme) : Color.secondary)
+                            }
 
-                        if let now = group.now {
-                            Text(verbatim: now)
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                                .frame(maxWidth: 88, alignment: .trailing)
+                            HStack(spacing: LG.Space.xs) {
+                                LGStatusDot(color: statusColor, size: 6)
+                                Text(verbatim: statusSubtitle)
+                                    .font(LG.Typography.captionRegular)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
                         }
                     }
+                    .padding(.horizontal, LG.Space.xs)
+                    .padding(.vertical, 2)
+                    .background(
+                        RoundedRectangle(cornerRadius: LG.Radius.sm, style: .continuous)
+                            .fill(isHeaderHovered ? Color.primary.opacity(0.06) : Color.clear)
+                    )
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(
-                    MenuRowButtonStyle(isActive: isSelected) {
-                        guard activeGroup?.name != group.name else { return }
-                        hoverSwitchTask?.cancel()
-                        let targetName = group.name
-                        hoverSwitchTask = Task {
-                            try? await Task.sleep(for: .milliseconds(110))
-                            guard !Task.isCancelled else { return }
-                            selectedGroupName = targetName
-                        }
+                .buttonStyle(.plain)
+                .onHover { isHeaderHovered = $0 }
+                .help("Core Management")
+
+                Spacer(minLength: LG.Space.xs)
+
+                LGSegmentedControl(
+                    items: ProxyMode.allCases,
+                    selection: Binding(get: { core.mode }, set: { core.mode = $0 }),
+                    height: LG.ControlHeight.sm,
+                    activeTint: LG.Accent.blue,
+                    compact: true,
+                    usesNativeGlass: true
+                ) { mode in
+                    mode.title
+                }
+                .fixedSize(horizontal: true, vertical: false)
+            }
+
+            HStack(spacing: 0) {
+                ForEach(MenuTab.allCases) { tab in
+                    let selected = activeTab == tab
+                    Button {
+                        selectTab(tab)
+                    } label: {
+                        Text(verbatim: tab.localizedTitle)
+                            .font(selected ? LG.Typography.bodySemibold : LG.Typography.bodyRegular)
+                            .foregroundStyle(selected ? LG.Accent.readableBlue(for: colorScheme) : Color.secondary)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: LG.ControlHeight.sm)
+                            .overlay(alignment: .bottom) {
+                                if selected {
+                                    Capsule(style: .continuous)
+                                        .fill(LG.Accent.readableBlue(for: colorScheme))
+                                        .frame(width: LG.ControlHeight.sm, height: 2)
+                                }
+                            }
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+        }
+    }
+
+    private var coreAppBadge: some View {
+        let badgeShape = RoundedRectangle(cornerRadius: LG.Radius.xs, style: .continuous)
+        return Image(core.isTunEnabled ? .menuBarIconTun : .menuBarIcon)
+            .resizable()
+            .scaledToFit()
+            .frame(width: 16, height: 16)
+            .foregroundStyle(core.status == .running ? LG.Accent.readableBlue(for: colorScheme) : Color.primary)
+            .frame(width: LG.ControlHeight.sm, height: LG.ControlHeight.sm)
+            .background(
+                badgeShape.fill(
+                    core.status == .running
+                        ? LG.Accent.blue.opacity(0.16)
+                        : LG.Surface.statusPill(for: colorScheme, reduceTransparency: reduceTransparency)
                 )
+            )
+            .overlay(
+                badgeShape.strokeBorder(
+                    LG.Border.cardSubtle(for: colorScheme, contrast: colorSchemeContrast),
+                    lineWidth: colorSchemeContrast == .increased ? 0.75 : 0.5
+                )
+            )
+    }
+
+    private func subRouteHeader(_ route: MenuSubRoute) -> some View {
+        HStack(spacing: LG.Space.smMd) {
+            Button {
+                popRoute()
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(LG.Typography.bodySmSemibold)
             }
-        }
+            .buttonStyle(
+                LGGlassPillButtonStyle(
+                    height: LG.ControlHeight.sm,
+                    horizontalPadding: 0,
+                    usesNativeGlass: true,
+                    isCircular: true
+                )
+            )
+            .help("Back")
 
-        if naturalHeight(for: core.proxyGroups.count) <= height {
-            list.frame(height: height, alignment: .top)
-        } else {
-            ScrollView {
-                list
-            }
-            .frame(height: height)
-        }
-    }
-
-    @ViewBuilder
-    private func nodeColumn(for group: ProxyGroup?, height: CGFloat) -> some View {
-        Group {
-            if let group {
-                let list = VStack(alignment: .leading, spacing: Self.rowSpacing) {
-                    ForEach(group.members) { member in
-                        let isTesting = core.testingProxies.contains(member.name)
-                        HStack(spacing: 2) {
-                            MenuSelectionRow(
-                                verbatimTitle: member.name,
-                                isSelected: group.now == member.name,
-                                trailingText: member.delayText,
-                                trailingColor: delayColor(for: member.delay),
-                                isMonospacedTrailing: true
-                            ) {
-                                core.selectProxy(member.name, in: group.name)
-                            }
-                            .disabled(!group.isSelectable)
-
-                            MenuIconButton(
-                                systemImage: "speedometer",
-                                help: "Test Latency",
-                                isLoading: isTesting
-                            ) {
-                                core.testProxyDelay(member.name, in: group.name)
-                            }
-                            .disabled(core.status != .running || isTesting)
-                        }
-                    }
-                }
-
-                if naturalHeight(for: group.members.count) <= height {
-                    list
-                        .frame(height: height, alignment: .top)
-                        .id(group.name)
-                } else {
-                    ScrollView {
-                        list
-                    }
-                    .frame(height: height)
-                    .id(group.name)
-                }
-            } else {
-                Spacer(minLength: 0)
-                    .frame(height: height)
-            }
-        }
-        .onHover { isHovering in
-            // 光标移入右侧节点栏时立即取消左侧斜划残留的切组计时
-            if isHovering {
-                hoverSwitchTask?.cancel()
-                hoverSwitchTask = nil
-            }
-        }
-    }
-
-    private func naturalHeight(for itemCount: Int) -> CGFloat {
-        guard itemCount > 0 else { return 0 }
-        return CGFloat(itemCount) * Self.rowHeight + CGFloat(max(0, itemCount - 1)) * Self.rowSpacing
-    }
-
-    private func delayColor(for delay: Int?) -> Color {
-        switch delay {
-        case nil: .secondary
-        case 0: .red
-        case let ms? where ms < 200: .green
-        case let ms? where ms < 500: .orange
-        default: .red
-        }
-    }
-}
-
-// MARK: - 菜单基础组件
-
-private struct MenuDivider: View {
-    var body: some View {
-        Divider()
-            .padding(.vertical, 3)
-            .padding(.horizontal, 4)
-    }
-}
-
-/// 固定宽度的图标槽，确保所有行的文字起点垂直对齐
-private struct MenuRowIcon: View {
-    var systemImage: String?
-    var isLoading = false
-
-    var body: some View {
-        Group {
-            if isLoading {
-                ProgressView()
-                    .controlSize(.mini)
-                    .scaleEffect(0.85)
-            } else if let systemImage {
-                Image(systemName: systemImage)
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .frame(width: 18, height: 18)
-    }
-}
-
-/// 悬停高亮行按钮样式（支持父级展开态常亮）
-private struct MenuRowButtonStyle: ButtonStyle {
-    var isActive = false
-    var rowHeight: CGFloat? = 28
-    var onHoverEnter: (() -> Void)? = nil
-
-    func makeBody(configuration: Configuration) -> some View {
-        MenuRowButtonBody(
-            configuration: configuration,
-            isActive: isActive,
-            rowHeight: rowHeight,
-            onHoverEnter: onHoverEnter
-        )
-    }
-
-    private struct MenuRowButtonBody: View {
-        let configuration: Configuration
-        let isActive: Bool
-        let rowHeight: CGFloat?
-        let onHoverEnter: (() -> Void)?
-
-        @Environment(\.isEnabled) private var isEnabled
-        @State private var isHovered = false
-
-        var body: some View {
-            configuration.label
-                .padding(.horizontal, 8)
-                .frame(height: rowHeight)
+            subRouteTitleView(route)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(backgroundColor)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .opacity(isEnabled ? 1 : 0.45)
-                .onHover { hovering in
-                    isHovered = hovering
-                    if hovering {
-                        onHoverEnter?()
-                    }
-                }
+
+            subRouteTrailingAction(route)
         }
-
-        private var backgroundColor: Color {
-            guard isEnabled else { return .clear }
-            if configuration.isPressed {
-                return .primary.opacity(0.14)
-            }
-            if isHovered || isActive {
-                return .primary.opacity(0.09)
-            }
-            return .clear
-        }
-    }
-}
-
-/// 普通操作行
-private struct MenuActionRow: View {
-    let title: LocalizedStringKey
-    let systemImage: String
-    var trailingText: String? = nil
-    var isTrailingSubtle = false
-    var isLoading = false
-    var onHoverEnter: (() -> Void)? = nil
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                MenuRowIcon(systemImage: systemImage, isLoading: isLoading)
-
-                Text(title)
-                    .font(.system(size: 13))
-                    .lineLimit(1)
-
-                Spacer(minLength: 8)
-
-                if let trailingText {
-                    Text(verbatim: trailingText)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(isTrailingSubtle ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.secondary))
-                        .lineLimit(1)
-                }
-            }
-        }
-        .buttonStyle(MenuRowButtonStyle(onHoverEnter: onHoverEnter))
-    }
-}
-
-/// 获取行视图真实 AppKit 屏幕坐标的轻量锚点，确保多屏下子菜单精确对齐
-private final class RowAnchorBox {
-    weak var view: NSView?
-
-    var screenRect: NSRect? {
-        guard let view, let window = view.window else { return nil }
-        return window.convertToScreen(view.convert(view.bounds, to: nil))
-    }
-}
-
-private struct RowAnchorView: NSViewRepresentable {
-    let box: RowAnchorBox
-
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        box.view = view
-        return view
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        box.view = nsView
-    }
-}
-
-/// 悬浮展开子菜单的行（悬停或点击均弹出侧边下级浮窗，展开期间保持高亮）
-private struct MenuSubmenuRow: View {
-    private enum Title {
-        case localized(LocalizedStringKey)
-        case verbatim(String)
-    }
-
-    private let title: Title
-    private let systemImage: String?
-    private let value: String?
-    private let isActive: Bool
-    private let onHoverOpen: (NSRect) -> Void
-    private let onClickOpen: (NSRect) -> Void
-
-    @Environment(\.isEnabled) private var isEnabled
-    @State private var anchorBox = RowAnchorBox()
-
-    init(
-        title: LocalizedStringKey,
-        systemImage: String? = nil,
-        value: String? = nil,
-        isActive: Bool,
-        onHoverOpen: @escaping (NSRect) -> Void,
-        onClickOpen: @escaping (NSRect) -> Void
-    ) {
-        self.title = .localized(title)
-        self.systemImage = systemImage
-        self.value = value
-        self.isActive = isActive
-        self.onHoverOpen = onHoverOpen
-        self.onClickOpen = onClickOpen
-    }
-
-    init(
-        verbatimTitle: String,
-        systemImage: String? = nil,
-        value: String? = nil,
-        isActive: Bool,
-        onHoverOpen: @escaping (NSRect) -> Void,
-        onClickOpen: @escaping (NSRect) -> Void
-    ) {
-        self.title = .verbatim(verbatimTitle)
-        self.systemImage = systemImage
-        self.value = value
-        self.isActive = isActive
-        self.onHoverOpen = onHoverOpen
-        self.onClickOpen = onClickOpen
-    }
-
-    var body: some View {
-        Button {
-            guard isEnabled, let rect = anchorBox.screenRect else { return }
-            onClickOpen(rect)
-        } label: {
-            HStack(spacing: 8) {
-                if let systemImage {
-                    MenuRowIcon(systemImage: systemImage)
-                }
-
-                titleText
-                    .font(.system(size: 13))
-                    .lineLimit(1)
-
-                Spacer(minLength: 8)
-
-                HStack(spacing: 4) {
-                    if let value {
-                        Text(verbatim: value)
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                }
-            }
-        }
-        .buttonStyle(
-            MenuRowButtonStyle(isActive: isActive) {
-                guard isEnabled, let rect = anchorBox.screenRect else { return }
-                onHoverOpen(rect)
-            }
-        )
-        .background(RowAnchorView(box: anchorBox))
+        .frame(height: LG.ControlHeight.sm)
     }
 
     @ViewBuilder
-    private var titleText: some View {
-        switch title {
-        case .localized(let key): Text(key)
-        case .verbatim(let text): Text(verbatim: text)
-        }
-    }
-}
-
-/// 头部等自定义内容的可展开子菜单行（自适应高度，悬停或点击弹出侧边浮窗）
-private struct MenuHeaderSubmenuRow<Content: View>: View {
-    let isActive: Bool
-    let onHoverOpen: (NSRect) -> Void
-    let onClickOpen: (NSRect) -> Void
-    @ViewBuilder let content: () -> Content
-
-    @Environment(\.isEnabled) private var isEnabled
-    @State private var anchorBox = RowAnchorBox()
-
-    var body: some View {
-        Button {
-            guard isEnabled, let rect = anchorBox.screenRect else { return }
-            onClickOpen(rect)
-        } label: {
-            HStack(spacing: 8) {
-                content()
-
-                Spacer(minLength: 8)
-
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-            }
-        }
-        .buttonStyle(
-            MenuRowButtonStyle(isActive: isActive, rowHeight: nil) {
-                guard isEnabled, let rect = anchorBox.screenRect else { return }
-                onHoverOpen(rect)
-            }
-        )
-        .background(RowAnchorView(box: anchorBox))
-    }
-}
-
-/// 单选列表行（左侧勾选标记）
-private struct MenuSelectionRow: View {
-    let verbatimTitle: String
-    let isSelected: Bool
-    var trailingText: String? = nil
-    var trailingColor: Color = .secondary
-    var isMonospacedTrailing = false
-    var isDimmedTitle = false
-    var onHoverEnter: (() -> Void)? = nil
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                Group {
-                    if isSelected {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(Color.accentColor)
-                    }
-                }
-                .frame(width: 16, height: 16)
-
-                Text(verbatim: verbatimTitle)
-                    .font(.system(size: 13))
-                    .foregroundStyle(isDimmedTitle ? .secondary : .primary)
+    private func subRouteTitleView(_ route: MenuSubRoute) -> some View {
+        switch route {
+        case .groupDetail(let groupName):
+            HStack(spacing: LG.Space.xs) {
+                Text(verbatim: groupName)
+                    .font(LG.Typography.cta)
+                    .offset(y: -1)
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    .minimumScaleFactor(0.85)
+                    .allowsTightening(true)
 
-                Spacer(minLength: 8)
-
-                if let trailingText {
-                    Text(verbatim: trailingText)
-                        .font(isMonospacedTrailing ? .system(size: 11.5).monospacedDigit() : .system(size: 11.5))
-                        .foregroundStyle(trailingColor)
+                if let group = core.proxyGroups.first(where: { $0.name == groupName }) {
+                    Text(verbatim: group.type)
+                        .font(LG.Typography.micro)
+                        .offset(y: 0.5)
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
+                        .fixedSize()
                 }
             }
-        }
-        .buttonStyle(MenuRowButtonStyle(onHoverEnter: onHoverEnter))
-    }
-}
-
-/// 开关行：点击整行或右侧开关均可原地切换
-private struct MenuToggleRow: View {
-    let title: LocalizedStringKey
-    let systemImage: String
-    @Binding var isOn: Bool
-    var onHoverEnter: (() -> Void)? = nil
-
-    @Environment(\.isEnabled) private var isEnabled
-    @State private var isHovered = false
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.15)) {
-                    isOn.toggle()
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    MenuRowIcon(systemImage: systemImage)
-
-                    Text(title)
-                        .font(.system(size: 13))
-                        .lineLimit(1)
-
-                    Spacer(minLength: 8)
-                }
-                .frame(maxHeight: .infinity)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            MenuSwitch(isOn: $isOn)
-        }
-        .padding(.horizontal, 8)
-        .frame(height: 28)
-        .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(isHovered && isEnabled ? Color.primary.opacity(0.09) : .clear)
-        )
-        .opacity(isEnabled ? 1 : 0.45)
-        .onHover { hovering in
-            isHovered = hovering
-            if hovering {
-                onHoverEnter?()
-            }
-        }
-    }
-}
-
-/// 占满菜单宽度的分段控制条容器，统一代理模式与代理开关的外观与对齐
-private struct MenuSegmentedBar<Content: View>: View {
-    let onHoverEnter: () -> Void
-    @ViewBuilder let content: () -> Content
-
-    var body: some View {
-        HStack(spacing: 3) {
-            content()
-        }
-        .padding(2)
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(Color.primary.opacity(0.06))
-        )
-        .padding(.horizontal, 4)
-        .onHover { if $0 { onHoverEnter() } }
-    }
-}
-
-/// 单行分段按钮：均分整行宽度并在格内居中显示标题
-private struct MenuSegmentedToggleButton: View {
-    private enum Title {
-        case localized(LocalizedStringKey)
-        case verbatim(String)
-    }
-
-    private let title: Title
-    private let isActive: Bool
-    private let isNeutralActive: Bool
-    private let action: () -> Void
-
-    @State private var isHovered = false
-
-    init(
-        title: LocalizedStringKey,
-        isActive: Bool,
-        isNeutralActive: Bool = false,
-        action: @escaping () -> Void
-    ) {
-        self.title = .localized(title)
-        self.isActive = isActive
-        self.isNeutralActive = isNeutralActive
-        self.action = action
-    }
-
-    init(
-        verbatimTitle: String,
-        isActive: Bool,
-        isNeutralActive: Bool = false,
-        action: @escaping () -> Void
-    ) {
-        self.title = .verbatim(verbatimTitle)
-        self.isActive = isActive
-        self.isNeutralActive = isNeutralActive
-        self.action = action
-    }
-
-    var body: some View {
-        Button(action: action) {
-            titleText
-                .font(.system(size: 12, weight: isActive ? .medium : .regular))
-                .foregroundStyle(foregroundColor)
+        case .proxyProviders:
+            Text("Proxy Providers")
+                .font(LG.Typography.cta)
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
-                .frame(maxWidth: .infinity, alignment: .center)
-                .frame(height: 24)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(backgroundColor)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .allowsTightening(true)
+        case .ruleProviders:
+            Text("Rule Providers")
+                .font(LG.Typography.cta)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .allowsTightening(true)
+        case .coreManagement:
+            Text("Core Management")
+                .font(LG.Typography.cta)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .allowsTightening(true)
+        case .settings:
+            Text("Settings")
+                .font(LG.Typography.cta)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .allowsTightening(true)
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isActive ? .isSelected : [])
-        .onHover { isHovered = $0 }
     }
 
     @ViewBuilder
-    private var titleText: some View {
-        switch title {
-        case .localized(let key): Text(key)
-        case .verbatim(let text): Text(verbatim: text)
-        }
-    }
-
-    private var foregroundColor: Color {
-        if isActive {
-            return isNeutralActive ? .primary : .white
-        }
-        return .primary
-    }
-
-    private var backgroundColor: Color {
-        if isActive {
-            return isNeutralActive ? Color.primary.opacity(0.14) : Color(nsColor: .controlAccentColor)
-        }
-        return isHovered ? Color.primary.opacity(0.08) : .clear
-    }
-}
-
-/// 始终保持系统强调色的胶囊开关，避免在非激活浮窗（nonactivatingPanel）中被 NSSwitch 褪成灰色
-private struct MenuSwitch: View {
-    @Binding var isOn: Bool
-
-    var body: some View {
-        Button {
-            withAnimation(.easeInOut(duration: 0.15)) {
-                isOn.toggle()
-            }
-        } label: {
-            ZStack(alignment: isOn ? .trailing : .leading) {
-                Capsule(style: .continuous)
-                    .fill(isOn ? Color(nsColor: .controlAccentColor) : Color.primary.opacity(0.2))
-                    .frame(width: 28, height: 16)
-
-                Circle()
-                    .fill(.white)
-                    .shadow(color: .black.opacity(0.18), radius: 1, y: 0.5)
-                    .frame(width: 12, height: 12)
-                    .padding(2)
-            }
-            .contentShape(Capsule(style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(.isToggle)
-        .accessibilityValue(isOn ? String(localized: "On") : String(localized: "Off"))
-    }
-}
-
-/// 只读信息行
-private struct MenuInfoRow: View {
-    let title: LocalizedStringKey
-    let systemImage: String
-    let value: String
-
-    var body: some View {
-        HStack(spacing: 8) {
-            MenuRowIcon(systemImage: systemImage)
-
-            Text(title)
-                .font(.system(size: 13))
-                .lineLimit(1)
-
-            Spacer(minLength: 8)
-
-            Text(verbatim: value)
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-        }
-        .padding(.horizontal, 8)
-        .frame(height: 28)
-    }
-}
-
-/// 紧凑图标按钮（用于重启、复制密钥、更新订阅等）
-private struct MenuIconButton: View {
-    let systemImage: String
-    let help: LocalizedStringKey
-    var isLoading = false
-    let action: () -> Void
-
-    @Environment(\.isEnabled) private var isEnabled
-    @State private var isHovered = false
-
-    var body: some View {
-        Button(action: action) {
-            Group {
-                if isLoading {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .scaleEffect(0.85)
-                } else {
-                    Image(systemName: systemImage)
-                        .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
+    private func subRouteTrailingAction(_ route: MenuSubRoute) -> some View {
+        switch route {
+        case .groupDetail(let groupName):
+            let isTesting = core.testingGroups.contains(groupName)
+            Button {
+                core.testAllProxies(in: groupName)
+            } label: {
+                HStack(spacing: LG.Space.xs) {
+                    if isTesting {
+                        ProgressView()
+                            .controlSize(.mini)
+                    } else {
+                        Image(systemName: "speedometer")
+                            .font(LG.Typography.caption)
+                    }
+                    Text("Test All")
+                        .font(LG.Typography.bodySmMedium)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .allowsTightening(true)
                 }
             }
-            .frame(width: 28, height: 28)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(isHovered && isEnabled ? Color.primary.opacity(0.09) : .clear)
+            .buttonStyle(LGCardRowButtonStyle(expandsWidth: false))
+            .disabled(core.status != .running || isTesting)
+
+        case .proxyProviders:
+            let isUpdatingAll = !monitor.updatingProxyProviders.isEmpty
+            Button {
+                monitor.updateAllProxyProviders()
+            } label: {
+                HStack(spacing: LG.Space.xs) {
+                    if isUpdatingAll {
+                        ProgressView()
+                            .controlSize(.mini)
+                    } else {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(LG.Typography.caption)
+                    }
+                    Text("Update All")
+                        .font(LG.Typography.bodySmMedium)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .allowsTightening(true)
+                }
+            }
+            .buttonStyle(
+                LGGlassPillButtonStyle(
+                    height: LG.ControlHeight.sm,
+                    horizontalPadding: LG.Space.smMd,
+                    usesNativeGlass: true
+                )
             )
-            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .disabled(core.status != .running || monitor.proxyProviders.isEmpty || isUpdatingAll)
+
+        case .ruleProviders:
+            let isUpdatingAll = !monitor.updatingRuleProviders.isEmpty
+            Button {
+                monitor.updateAllRuleProviders()
+            } label: {
+                HStack(spacing: LG.Space.xs) {
+                    if isUpdatingAll {
+                        ProgressView()
+                            .controlSize(.mini)
+                    } else {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(LG.Typography.caption)
+                    }
+                    Text("Update All")
+                        .font(LG.Typography.bodySmMedium)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .allowsTightening(true)
+                }
+            }
+            .buttonStyle(
+                LGGlassPillButtonStyle(
+                    height: LG.ControlHeight.sm,
+                    horizontalPadding: LG.Space.smMd,
+                    usesNativeGlass: true
+                )
+            )
+            .disabled(core.status != .running || monitor.ruleProviders.isEmpty || isUpdatingAll)
+
+        case .coreManagement, .settings:
+            EmptyView()
         }
-        .buttonStyle(.plain)
-        .opacity(isEnabled ? 1 : 0.4)
-        .help(help)
-        .onHover { isHovered = $0 }
+    }
+
+    // MARK: - 主内容区（支持二级前进/后退与一级 Tab 方向切换）
+
+    @ViewBuilder
+    private var contentArea: some View {
+        ZStack {
+            if let route = currentSubRoute {
+                subRouteContent(route)
+                    .id(route)
+                    .transition(routeTransition)
+            } else {
+                tabContent(activeTab)
+                    .id(activeTab)
+                    .transition(tabTransition)
+            }
+        }
+        .clipped()
+    }
+
+    @ViewBuilder
+    private func tabContent(_ tab: MenuTab) -> some View {
+        switch tab {
+        case .overview:
+            MenuOverviewTab(
+                core: core,
+                monitor: monitor,
+                onPush: pushRoute
+            )
+        case .proxyGroups:
+            MenuProxyGroupsTab(
+                core: core,
+                onPush: pushRoute
+            )
+        case .profiles:
+            MenuProfilesTab(
+                monitor: monitor,
+                profileStore: profileStore,
+                coordinator: coordinator,
+                onPush: pushRoute
+            )
+        case .logs:
+            MenuLogsTab(
+                core: core,
+                monitor: monitor,
+                coordinator: coordinator
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func subRouteContent(_ route: MenuSubRoute) -> some View {
+        switch route {
+        case .groupDetail(let groupName):
+            ProxyGroupDetailView(core: core, groupName: groupName)
+        case .proxyProviders:
+            ProxyProvidersSubView(core: core, monitor: monitor)
+        case .ruleProviders:
+            RuleProvidersSubView(core: core, monitor: monitor)
+        case .coreManagement:
+            CoreManagementSubView(
+                core: core,
+                profileStore: profileStore,
+                coreVersion: coreVersion,
+                coordinator: coordinator
+            )
+        case .settings:
+            SettingsSubView(
+                core: core,
+                launchAtLogin: launchAtLogin,
+                coordinator: coordinator
+            )
+        }
+    }
+
+    private var routeTransition: AnyTransition {
+        if reduceMotion {
+            return .identity
+        }
+        if isPushingRoute {
+            return .asymmetric(
+                insertion: .move(edge: .trailing).combined(with: .opacity),
+                removal: .move(edge: .leading).combined(with: .opacity)
+            )
+        } else {
+            return .asymmetric(
+                insertion: .move(edge: .leading).combined(with: .opacity),
+                removal: .move(edge: .trailing).combined(with: .opacity)
+            )
+        }
+    }
+
+    private var tabTransition: AnyTransition {
+        if reduceMotion {
+            return .identity
+        }
+        let insertionEdge: Edge = tabTransitionDirection >= 0 ? .trailing : .leading
+        let removalEdge: Edge = tabTransitionDirection >= 0 ? .leading : .trailing
+        return .asymmetric(
+            insertion: .offset(x: insertionEdge == .trailing ? 22 : -22).combined(with: .opacity),
+            removal: .offset(x: removalEdge == .leading ? -22 : 22).combined(with: .opacity)
+        )
+    }
+
+    // MARK: - 常驻底栏
+
+    private var bottomBar: some View {
+        let isSettingsActive = currentSubRoute == .settings
+
+        return HStack(spacing: LG.Space.sm) {
+            Button {
+                core.openPanel()
+                coordinator.closePanel()
+            } label: {
+                HStack(spacing: LG.Space.xs) {
+                    if core.isUpdatingPanel {
+                        ProgressView()
+                            .controlSize(.mini)
+                    } else {
+                        Image(systemName: "arrow.up.forward.app")
+                            .font(LG.Typography.caption)
+                    }
+                    Text("Dashboard")
+                        .font(LG.Typography.bodySmMedium)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .allowsTightening(true)
+                }
+            }
+            .disabled(core.status != .running || core.isUpdatingPanel)
+            .buttonStyle(LGCardRowButtonStyle(expandsWidth: false))
+
+            Spacer(minLength: LG.Space.xs)
+
+            Button {
+                if isSettingsActive {
+                    popRoute()
+                } else {
+                    pushRoute(.settings)
+                }
+            } label: {
+                HStack(spacing: LG.Space.xs) {
+                    Image(systemName: "gearshape")
+                        .font(LG.Typography.caption)
+                    Text("Settings")
+                        .font(LG.Typography.bodySmMedium)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .allowsTightening(true)
+                }
+            }
+            .buttonStyle(LGCardRowButtonStyle(isSelected: isSettingsActive, expandsWidth: false))
+
+            Button {
+                coordinator.closePanel()
+                NSApplication.shared.terminate(nil)
+            } label: {
+                Image(systemName: "power")
+                    .font(LG.Typography.bodySmSemibold)
+                    .foregroundStyle(LG.Accent.readableCoral(for: colorScheme))
+            }
+            .buttonStyle(LGCardRowButtonStyle(expandsWidth: false))
+            .help("Quit HomoBox")
+        }
+        .padding(.horizontal, LG.Space.md)
+        .padding(.vertical, LG.Space.sm)
+    }
+
+    // MARK: - 导航辅助
+
+    private func pushRoute(_ route: MenuSubRoute) {
+        guard pushStack.last != route else { return }
+        if route == .settings {
+            launchAtLogin.refresh()
+        }
+        isPushingRoute = true
+        withAnimation(reduceMotion ? nil : LG.Motion.stageTransition) {
+            pushStack.append(route)
+        }
+    }
+
+    private func popRoute() {
+        guard !pushStack.isEmpty else { return }
+        isPushingRoute = false
+        withAnimation(reduceMotion ? nil : LG.Motion.stageTransition) {
+            _ = pushStack.popLast()
+        }
+    }
+
+    private func registerCoordinatorCallbacks() {
+        coordinator.onEscape = {
+            if !pushStack.isEmpty {
+                popRoute()
+                return true
+            }
+            return false
+        }
+        coordinator.onResetNavigation = {
+            pushStack.removeAll()
+            activeTab = .overview
+            monitor.setLogsTabActive(false)
+        }
+    }
+
+    private func syncLogsActivity() {
+        let isLogsActive = coordinator.isPanelOpen && pushStack.isEmpty && activeTab == .logs
+        monitor.setLogsTabActive(isLogsActive)
     }
 }

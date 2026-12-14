@@ -4,14 +4,14 @@
 
 ## 产品边界
 
-- 这是 macOS 菜单栏 mihomo 客户端，不是面板：连接、规则、测速交给内核托管的 metacubexd 面板，**不要在应用内重建这些界面**。应用内的 `CoreLogView` 只 tail `Home/mihomo.log`，不要扩建成面板。
-- 无主窗口（`INFOPLIST_KEY_LSUIElement`）：界面只有 `HomoBoxApp.body` 的 `MenuBarExtra` 与独立 `Window`/`WindowGroup`。
-- 仅支持 macOS 15+ / arm64；`ENABLE_APP_SANDBOX = NO`、`ENABLE_HARDENED_RUNTIME = YES`，改动权限相关代码时以该组合为前提。
+- 这是 macOS 菜单栏 mihomo 客户端，不是完整面板：连接明细、规则命中分析交给内核托管的 zashboard 面板，**不要在应用内重建完整连接或规则面板**。菜单栏「日志」Tab 提供实时日志流与筛选，独立 `CoreLogView` 窗口继续只 tail `Home/mihomo.log`。
+- 无主窗口（`INFOPLIST_KEY_LSUIElement`）：菜单栏主体为 `MenuPanelController` 托管的唯一无边框透明 `NSPanel`（`400 × 600pt`，4 Tab：`概览 / 策略组 / 配置 / 日志` + 单页前进/后退导航栈），独立窗口为 `HomoBoxApp.body` 中的 `ProfileManagementView`（`NavigationSplitView`）与 `CoreLogView`。
+- 仅支持 macOS 26+ / arm64（`MACOSX_DEPLOYMENT_TARGET = 26.0`）；`ENABLE_APP_SANDBOX = NO`、`ENABLE_HARDENED_RUNTIME = YES`，改动权限相关代码时以该组合为前提。
 
 ## 构建与验证
 
-- 没有测试目标，也没有测试套件：改动通过构建 + 实际运行菜单栏应用验证（启动内核、切换模式、开关 TUN、开关系统代理等真实路径），不要新增测试脚手架来「证明」改动。
-- 构建需要 Xcode 27（工程 `objectVersion = 110`），CI 使用 `xcode-27` 镜像：
+- 没有测试目标，也没有测试套件：改动通过构建 + 实际运行菜单栏应用验证（启动内核、切换模式、开关 TUN、开关系统代理、检查各 Tab 与独立窗口等真实路径），不要新增测试脚手架来「证明」改动。
+- 构建需要 Xcode 27（macOS 26 SDK，工程 `objectVersion = 110`），CI 使用 `xcode-27` 镜像：
 
   ```sh
   xcodebuild -project HomoBox.xcodeproj -scheme HomoBox -configuration Release \
@@ -27,7 +27,7 @@
 ## 配置生成管线（核心不变量）
 
 - 最终配置 = 配置文件 → 配置覆写 → 全局覆写 → 应用设置（mode、external-controller、secret、external-ui、TUN），实现在 `HomoBox/CoreConfig.swift` 的 `render(profileURL:)`；覆写路径与深度合并语义（映射递归、`+key` 前置 / `key+` 后置）在 `HomoBox/ConfigOverride.swift`。改动任一层都要同步 `HomoBox/ConfigValidator.swift` 的对应检查层。
-- 导入、编辑、更新配置或保存配置覆写时，必须经 `ConfigValidator` 用内核 `mihomo -t` 校验对应层；全局覆写保存目前只校验 YAML 格式（见 `ConfigOverrideView.save`）。
+- 导入、编辑、更新配置或保存配置覆写时，必须经 `ConfigValidator` 用内核 `mihomo -t` 校验对应层；全局覆写保存目前只校验 YAML 格式（见 `ConfigOverride.global.save`）。
 - 应用设置阶段，`CoreConfig.applyTun` 只在 `dns.enhanced-mode` 缺失或为 `fake-ip` 时补 DNS 设置；配置显式使用其他模式时不要覆盖。
 - 配置以 `CLASH_CONFIG_STRING`（base64 环境变量）传给内核，**不得**把配置内容、secret 或节点信息放进 `process.arguments`（避免出现在进程参数中）。
 - 控制接口固定 `127.0.0.1:9097`（`CoreController`）；secret 与 `external-ui` 目录名首次启动随机生成并存 UserDefaults，不要改成固定值或硬编码。
@@ -35,17 +35,26 @@
 ## 运行时状态与并发
 
 - 所有内核操作经 `CoreManager.enqueue` 串行执行，避免启动/重载/同步交错；新增内核操作走 `enqueue`，不要另起并发任务直接调用 `CoreController`。
+- `CoreMonitor`（`HomoBox/CoreMonitor.swift`）作为 `@Observable` 监控层，通过 `withObservationTracking` 响应 `CoreManager.status` 管理 `/traffic` 与 `/logs` WebSocket 订阅、`/connections` 累计流量定时拉取、Proxy/Rule Providers 更新及手动按需出口 IP 检测，不直接修改核心配置状态。
 - 工程 `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`：默认主线程隔离，离开主线程需显式 `nonisolated` + `@concurrent`（参考 `CoreConfig.render`、`ConfigValidator.check`）。
 - TUN 首次开启需要管理员授权：`TunPermission` 把内核设为 root 所有并加 setuid 位；替换内核文件后权限丢失，需要重新授权。
 - 内核不会推送设置变化，`CoreManager.startSync()` 定时读取并同步在面板中修改的模式、TUN 等状态；不要假设存在推送通道。
 - 需要合并同一轮的配置与设置变更时，依赖 `CoreManager.scheduleApply()` 合并为一次热重载；新增设置变更走 `scheduleApply()`/`enqueue`，不要绕过队列直接操作内核。
 - 修改 `mode` 通过 `patch` 即时下发给运行中的内核；修改 TUN、配置或覆写走 `scheduleApply()` 重新渲染整包配置。不要用 `patch` 修改需要重渲染的设置。
 - 系统代理必须保持「改前备份 → 关闭/退出时恢复」的对称性（`SystemProxy` 的 UserDefaults backup 与 `restoreIfNeeded`），`CoreManager.init` 会恢复上次异常退出遗留的设置；改动时不得破坏恢复路径。
-- 状态类用 `@Observable`（`CoreManager`、`ProfileStore`、`CoreVersionMonitor`、`LaunchAtLogin`），视图通过 `.environment(...)` 注入，不要改成 `ObservableObject`/单例。
+- 状态类用 `@Observable`（`CoreManager`、`CoreMonitor`、`ProfileStore`、`CoreVersionMonitor`、`LaunchAtLogin`、`ProfileWindowRequest`、`MenuPanelCoordinator`），视图通过参数或 `.environment(...)` 注入，不要改成 `ObservableObject`/单例。
+
+## Liquid Glass 界面与导航约定
+
+- 设计系统与可复用基础件集中在 `HomoBox/LiquidGlassDesign.swift`（`LG` Tokens、`LGPanelShell`、`LGInsetCard`、`LGHairlineDivider`、`LGStatusDot`、`LGLatencyBar`、`LGTrafficChart`、`LGGlassPillButtonStyle`、`LGCardRowButtonStyle`、`LGSegmentedControl`、`lgScrollEdgeFade`）：
+  - 遵循原生 macOS 26 `.regular` Liquid Glass（跟随系统浅/深色），严格遵守 `.continuous` 连续曲率、同心圆 $R_{inner} = \max(0, R_{outer} - \text{inset})$、单层内嵌卡 + `0.5pt` 发丝线与**禁止玻璃叠玻璃**。
+  - 传给 `.glassEffect` 的形状只能使用原生 `RoundedRectangle(cornerRadius:, style: .continuous)`、`Capsule(style: .continuous)` 或 `Circle()`；并排玻璃控件必须包在 `GlassEffectContainer` 中。
+  - 所有数字（速率、流量、延迟、时长、版本号、时间）使用 `.monospacedDigit()`，并完整适配 `accessibilityReduceTransparency`、`colorSchemeContrast == .increased`、`accessibilityReduceMotion`。
+- 菜单栏控制器在 `HomoBox/CascadingMenuController.swift`（`MenuPanelController`、`MenuPanelCoordinator`、`WindowOpener`、`ProfileWindowRequest`）：使用单一无边框透明 `NSPanel`（`isOpaque = false`、`backgroundColor = .clear`、`canBecomeKey = true`、不加 `.nonactivatingPanel` 以支持内部搜索框聚焦），面板打开时联动 `core.setMenuOpen` 与 `monitor.setPanelOpen`，`Esc` 先逐级弹出 `MenuBarRootView` 导航栈再关闭面板。
 
 ## 代码约定
 
-- 窗口在 `HomoBoxApp.body` 中声明并带 `id`，由 `openWindow(id:)` 打开；新增窗口沿用 `.defaultLaunchBehavior(.suppressed)` 与 `.restorationBehavior(.disabled)`，打开后调用 `NSApplication.shared.activate()`，否则菜单栏应用不在前台、窗口拿不到焦点。
+- 窗口在 `HomoBoxApp.body` 中声明并带 `id`，由 `WindowOpener` / `openWindow(id:)` 打开；新增窗口沿用 `.defaultLaunchBehavior(.suppressed)` 与 `.restorationBehavior(.disabled)`，打开后调用 `NSApplication.shared.activate()`，否则菜单栏应用不在前台、窗口拿不到焦点。跨视图定位配置或预填订阅弹窗通过 `ProfileWindowRequest` 传递。
 - 需要用户感知的失败用 `Notifier.post(id:title:body:)` 发系统通知，同时 `NSLog` 记录细节；不要只弹窗或静默失败。
 - 配置列表以数据目录中的 `Profiles/`（`ProfileDirectory.url`）为准；同目录的 `profiles.json` 只存订阅等附加信息，新增配置读取入口时遵循这一点。
 

@@ -28,10 +28,18 @@ final class CoreManager {
     private(set) var status: Status = .stopped {
         didSet {
             guard status != oldValue else { return }
-            status == .running ? startSync() : stopSync()
-            if status != .running {
+            if status == .running {
+                if startedAt == nil {
+                    startedAt = Date()
+                }
+                startSync()
+            } else {
+                stopSync()
+                startedAt = nil
                 proxies = [:]
+                proxyProviderByName = [:]
                 testingProxies = []
+                testingGroups = []
                 runtimeConfig = nil
             }
         }
@@ -86,6 +94,15 @@ final class CoreManager {
     /// 正在测延迟的节点或成员名称
     private(set) var testingProxies: Set<String> = []
 
+    /// 正在执行全量测速的策略组名称
+    private(set) var testingGroups: Set<String> = []
+
+    /// 内核进入运行状态的时间，停止或重启后重置
+    private(set) var startedAt: Date?
+
+    /// 当前内核监听的本地代理端口（只读）
+    var currentProxyPorts: ProxyPorts? { proxyPorts }
+
     /// 内核托管的面板地址
     private var panelURL: URL { controller.panelURL(uiName: uiName) }
 
@@ -94,6 +111,8 @@ final class CoreManager {
     @ObservationIgnored private var proxies: [String: CoreController.Proxy] = [:] {
         didSet { updateProxyGroups() }
     }
+    /// 外部代理提供者中的节点名 → 所属 provider 名，用于调用 /providers/proxies/{provider}/{node}/healthcheck
+    @ObservationIgnored private var proxyProviderByName: [String: String] = [:]
 
     @ObservationIgnored private var profileURL: URL?
     @ObservationIgnored private var process: Process?
@@ -312,31 +331,145 @@ final class CoreManager {
         enqueue { await self.refreshProxies() }
     }
 
-    /// 测试指定节点延迟，不阻塞常规内核操作队列；测速完成后立即写入本地缓存并同步一次 /proxies
+    /// 测试指定节点或嵌套策略组当前出口的延迟，自动区分普通节点与 proxy-provider 节点
     func testProxyDelay(_ memberName: String, in groupName: String) {
         guard status == .running, !testingProxies.contains(memberName) else { return }
         let groupTestURL = proxyGroups.first { $0.name == groupName }?.testURL
-        let (targetName, resolvedTestURL, _) = ProxyGroup.resolveDelayTarget(
+        let (targetName, resolvedTestURL, reachedLeaf) = ProxyGroup.resolveDelayTarget(
             for: memberName,
             groupTestURL: groupTestURL,
             in: proxies
         )
         let testURL = resolvedTestURL ?? "https://www.gstatic.com/generate_204"
-        testingProxies.insert(memberName)
+        let providerName = proxyProviderByName[targetName]
+        // 若既不在 /proxies 也不在 proxy-providers 中，退回直接测试成员名本身（如策略组）
+        let requestTarget = (reachedLeaf || providerName != nil || proxies[targetName] != nil) ? targetName : memberName
+        let trackedNames: Set<String> = [memberName, requestTarget]
+        for name in trackedNames {
+            testingProxies.insert(name)
+        }
 
         Task {
-            defer { testingProxies.remove(memberName) }
-            let delay: Int
+            defer {
+                for name in trackedNames {
+                    testingProxies.remove(name)
+                }
+            }
+            guard let delay = await measureDelay(
+                targetName: requestTarget,
+                providerName: providerName,
+                testURL: testURL
+            ) else { return }
+            guard status == .running else { return }
+            recordDelay(delay, for: requestTarget, customTestURL: resolvedTestURL)
+            if memberName != requestTarget {
+                recordDelay(delay, for: memberName, customTestURL: groupTestURL)
+            }
+            enqueue { await self.refreshProxies() }
+        }
+    }
+
+    /// 使用 mihomo 原生 /group/{group}/delay 一次并发测试策略组全部成员（完整支持 proxy-providers 与嵌套策略组）
+    func testAllProxies(in groupName: String) {
+        guard status == .running,
+              !testingGroups.contains(groupName),
+              let group = proxyGroups.first(where: { $0.name == groupName })
+        else { return }
+
+        let groupTestURL = group.testURL
+        let testURL = groupTestURL ?? "https://www.gstatic.com/generate_204"
+        let memberNames = group.members.map(\.name)
+        guard !memberNames.isEmpty else { return }
+
+        testingGroups.insert(groupName)
+        for memberName in memberNames {
+            testingProxies.insert(memberName)
+        }
+
+        let controller = self.controller
+        Task {
+            defer {
+                testingGroups.remove(groupName)
+                for memberName in memberNames {
+                    testingProxies.remove(memberName)
+                }
+            }
+
             do {
-                delay = try await controller.proxyDelay(targetName, url: testURL)
+                let delays = try await controller.groupDelay(groupName, url: testURL)
+                guard status == .running else { return }
+                for memberName in memberNames {
+                    let delay = delays[memberName] ?? 0
+                    recordDelay(delay, for: memberName, customTestURL: groupTestURL)
+                    let (targetName, resolvedTestURL, reachedLeaf) = ProxyGroup.resolveDelayTarget(
+                        for: memberName,
+                        groupTestURL: groupTestURL,
+                        in: proxies
+                    )
+                    if reachedLeaf, targetName != memberName {
+                        recordDelay(delay, for: targetName, customTestURL: resolvedTestURL)
+                    }
+                }
             } catch CoreControllerError.badStatus {
-                delay = 0
+                // 组内所有节点均超时时 mihomo 返回 504，标记全部成员为超时
+                guard status == .running else { return }
+                for memberName in memberNames {
+                    recordDelay(0, for: memberName, customTestURL: groupTestURL)
+                }
             } catch {
+                NSLog("策略组测速失败（\(groupName)）：\(error)")
                 return
             }
+
             guard status == .running else { return }
-            recordDelay(delay, for: targetName, customTestURL: resolvedTestURL)
             enqueue { await self.refreshProxies() }
+        }
+    }
+
+    /// 测试主策略组当前选中出口节点的延迟
+    func testPrimaryGroupDelay() {
+        guard status == .running,
+              let primary = proxyGroups.first,
+              let current = primary.now,
+              !current.isEmpty
+        else { return }
+        testProxyDelay(current, in: primary.name)
+    }
+
+    /// 立即串行执行一次同步，刷新内核配置与策略组
+    func refreshNow() {
+        enqueue {
+            guard self.status == .running else { return }
+            await self.syncConfigs()
+            await self.refreshProxies()
+        }
+    }
+
+    private func measureDelay(targetName: String, providerName: String?, testURL: String) async -> Int? {
+        await Self.measureDelay(
+            controller: controller,
+            targetName: targetName,
+            providerName: providerName,
+            testURL: testURL
+        )
+    }
+
+    private nonisolated static func measureDelay(
+        controller: CoreController,
+        targetName: String,
+        providerName: String?,
+        testURL: String
+    ) async -> Int? {
+        do {
+            if let providerName {
+                return try await controller.providerProxyDelay(targetName, in: providerName, url: testURL)
+            }
+            return try await controller.proxyDelay(targetName, url: testURL)
+        } catch CoreControllerError.badStatus {
+            return 0
+        } catch {
+            NSLog("节点测速失败（\(targetName)）：\(error)")
+            return nil
         }
     }
 
@@ -498,10 +631,21 @@ final class CoreManager {
         )
     }
 
-    /// 读取策略组，内核未运行或请求失败时保持原样
+    /// 读取策略组并合并 proxy-providers 节点，内核未运行或请求失败时保持原样
     private func refreshProxies() async {
-        guard status == .running, let proxies = try? await controller.proxies(), status == .running else { return }
-        self.proxies = proxies
+        guard status == .running else { return }
+        async let baseTask = try? controller.proxies()
+        async let providerTask = try? controller.proxyProviderProxies()
+        guard let baseProxies = await baseTask, status == .running else { return }
+
+        var merged = baseProxies
+        if let providerResult = await providerTask {
+            for (name, proxy) in providerResult.proxies where merged[name] == nil {
+                merged[name] = proxy
+            }
+            proxyProviderByName = providerResult.providerByProxy
+        }
+        self.proxies = merged
     }
 
     /// 内容未变时不赋值，避免菜单无谓刷新

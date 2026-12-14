@@ -32,7 +32,7 @@ nonisolated struct CoreConfig {
     var controller: CoreController
 
     /// mihomo 配置未指定面板下载地址时使用的面板
-    static let defaultUIURL = "https://github.com/MetaCubeX/metacubexd/archive/refs/heads/gh-pages.zip"
+    static let defaultUIURL = "https://github.com/Zephyruso/zashboard/archive/refs/heads/gh-pages.zip"
 
     struct Rendered {
         var payload: String
@@ -84,7 +84,7 @@ nonisolated struct CoreConfig {
         try Yams.serialize(node: .mapping(root), width: -1, allowUnicode: true)
     }
 
-    /// 面板由内核托管在工作目录中的随机目录下，未指定或地址不安全时使用 metacubexd
+    /// 面板由内核托管在工作目录中的随机目录下，未指定或地址不安全时使用 zashboard
     private func applyUI(to root: inout Node.Mapping) {
         root["external-ui"] = Node(controller.uiPath)
         if let customURL = root["external-ui-url"]?.string,

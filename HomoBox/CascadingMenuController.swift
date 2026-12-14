@@ -2,21 +2,26 @@
 //  CascadingMenuController.swift
 //  HomoBox
 //
+//  单页透明液态玻璃菜单栏面板控制器与窗口导航协调器
+//
 
 import AppKit
 import Observation
 import SwiftUI
 
-/// 级联子菜单的路由标识
-enum MenuRoute: Hashable {
-    case proxyGroups
-    case profiles
-    case core
-    case settings
+/// 传递到独立配置管理窗口的上下文请求（选中配置、打开 YAML 编辑或预填订阅弹窗）
+@Observable
+final class ProfileWindowRequest {
+    var profileName: String?
+    var openEditTab = false
+    var openAddSheet = false
+    var prefillSubscriptionURL: String?
+    var triggerID = UUID()
 }
 
-/// 桥接 SwiftUI App 的 OpenWindowAction，使托管在自定义 NSPanel 中的视图也能打开声明在 HomoBoxApp.body 中的窗口
+/// 桥接 SwiftUI App 的 OpenWindowAction，使托管在 NSPanel 中的视图也能打开独立窗口
 final class WindowOpener {
+    let profileRequest = ProfileWindowRequest()
     private var openWindow: OpenWindowAction?
 
     func bind(_ action: OpenWindowAction) {
@@ -25,109 +30,93 @@ final class WindowOpener {
 
     func open(id: String) {
         openWindow?(id: id)
-        NSApplication.shared.activate()
+        NSApplication.shared.activate(ignoringOtherApps: true)
+    }
+
+    func openProfileManagement(
+        selecting profileName: String? = nil,
+        editContent: Bool = false,
+        openAddSheet: Bool = false,
+        prefillSubscriptionURL: String? = nil
+    ) {
+        profileRequest.profileName = profileName
+        profileRequest.openEditTab = editContent
+        profileRequest.openAddSheet = openAddSheet
+        profileRequest.prefillSubscriptionURL = prefillSubscriptionURL
+        profileRequest.triggerID = UUID()
+        open(id: ProfileManagementView.windowID)
     }
 }
 
-/// 各级悬浮菜单视图共享的交互协调器：记录每一级当前展开的子菜单路由以维持父级高亮，并转发悬浮/关闭指令
+/// 菜单栏单面板与内部视图共享的交互协调器
 @Observable
-final class MenuCoordinator {
-    /// level -> 当前由该级展开的下级路由（用于保持父级触发行高亮）
-    private(set) var activeRoutes: [Int: MenuRoute] = [:]
+final class MenuPanelCoordinator {
+    var pointerX: CGFloat = 0
+    var isPanelOpen: Bool = false
+    /// 由 MenuBarRootView 注册：处于二级页时出栈并返回 true；处于根页时返回 false 由控制器关闭面板
+    @ObservationIgnored var onEscape: (() -> Bool)?
+    /// 面板关闭时调用，重置导航堆栈回首页
+    @ObservationIgnored var onResetNavigation: (() -> Void)?
+    @ObservationIgnored weak var controller: MenuPanelController?
 
-    @ObservationIgnored weak var controller: CascadingMenuController?
-
-    func isRouteActive(_ route: MenuRoute, atParentLevel level: Int) -> Bool {
-        activeRoutes[level] == route
+    func closePanel() {
+        controller?.closePanel()
     }
 
-    fileprivate func syncActiveRoutes(from entries: [(level: Int, route: MenuRoute?)]) {
-        var updated: [Int: MenuRoute] = [:]
-        for entry in entries where entry.level > 0 {
-            if let route = entry.route {
-                updated[entry.level - 1] = route
-            }
-        }
-        if updated != activeRoutes {
-            activeRoutes = updated
-        }
-    }
-
-    /// 鼠标悬浮到可展开子菜单的行上（带短延迟防扫过闪烁）
-    func hoverSubmenu(_ route: MenuRoute, fromLevel level: Int, rowScreenRect: NSRect) {
-        controller?.scheduleOpenSubmenu(route, fromLevel: level, rowScreenRect: rowScreenRect, immediate: false)
-    }
-
-    /// 点击可展开子菜单的行时立即展开
-    func openSubmenu(_ route: MenuRoute, fromLevel level: Int, rowScreenRect: NSRect) {
-        controller?.scheduleOpenSubmenu(route, fromLevel: level, rowScreenRect: rowScreenRect, immediate: true)
-    }
-
-    /// 鼠标悬浮到普通行上：延迟关闭更深层子菜单，给斜向滑入子菜单留出过渡时间
-    func hoverPlainRow(atLevel level: Int) {
-        controller?.scheduleCloseDeeper(than: level)
-    }
-
-    /// 鼠标进入某级面板内部：取消正在等待关闭该级的计时器
-    func hoverPanel(atLevel level: Int) {
-        controller?.cancelCloseIfEntering(level: level)
-    }
-
-    /// 仅关闭指定层级（及其更深子级），父级菜单保持打开
-    func closeLevel(_ level: Int) {
-        controller?.closeFrom(level: level)
-    }
-
-    /// 关闭整棵菜单
-    func closeAll() {
-        controller?.closeAll()
-    }
-
-    /// 打开独立应用窗口并收起整棵菜单
     func openAppWindow(id: String) {
         controller?.openAppWindow(id: id)
     }
+
+    func openProfileManagement(
+        selecting profileName: String? = nil,
+        editContent: Bool = false,
+        openAddSheet: Bool = false,
+        prefillSubscriptionURL: String? = nil
+    ) {
+        controller?.openProfileManagement(
+            selecting: profileName,
+            editContent: editContent,
+            openAddSheet: openAddSheet,
+            prefillSubscriptionURL: prefillSubscriptionURL
+        )
+    }
 }
 
-/// 管理状态栏图标与多级无边框毛玻璃 NSPanel：
-/// - 每级面板高度严格贴合 SwiftUI 视图固有尺寸，绝无多余空白
-/// - 鼠标悬浮向侧边（自动适配屏幕左右剩余空间）展开子菜单，带防误触过渡延迟
-/// - 单选后仅关闭当前级面板、父级保持打开；Esc 逐级关闭；点击外部关闭全部
-final class CascadingMenuController {
-    private struct LevelEntry {
-        let level: Int
-        let route: MenuRoute?
-        let panel: MenuPanel
-        let hostingView: MenuHostingView
-        let expandedLeft: Bool
-    }
+/// 管理状态栏图标与唯一无边框透明单 NSPanel（400 × 600pt）：
+/// - 气泡尖对准状态栏图标，主体限制在屏幕可见区域内
+/// - 不加 .nonactivatingPanel 以支持面板内搜索框正常输入，Esc 逐级返回并在根页关闭，点击外部自动关闭
+final class MenuPanelController {
+    private static let panelWidth: CGFloat = 400
+    private static let maxPanelHeight: CGFloat = 600
+    private static let shadowInset: CGFloat = 28
+    private static let screenPadding: CGFloat = 8
+    private static let statusBarGap: CGFloat = 2
 
     private let core: CoreManager
+    private let monitor: CoreMonitor
     private let profileStore: ProfileStore
     private let coreVersion: CoreVersionMonitor
     private let launchAtLogin: LaunchAtLogin
     private let windowOpener: WindowOpener
-    private let coordinator = MenuCoordinator()
+    private let coordinator = MenuPanelCoordinator()
 
     private var statusItem: NSStatusItem?
-    private var entries: [LevelEntry] = []
-    private var hoverOpenTask: Task<Void, Never>?
-    private var hoverCloseTask: Task<Void, Never>?
-    private var openTargetLevel: Int?
-    private var closeTargetLevel: Int?
-    private var mouseHistory: [(point: NSPoint, time: ContinuousClock.Instant)] = []
+    private var panel: MenuPanel?
     private var globalMouseMonitor: Any?
     private var localEventMonitor: Any?
     private var screenObserver: NSObjectProtocol?
+    private var resignActiveObserver: NSObjectProtocol?
 
     init(
         core: CoreManager,
+        monitor: CoreMonitor,
         profileStore: ProfileStore,
         coreVersion: CoreVersionMonitor,
         launchAtLogin: LaunchAtLogin,
         windowOpener: WindowOpener
     ) {
         self.core = core
+        self.monitor = monitor
         self.profileStore = profileStore
         self.coreVersion = coreVersion
         self.launchAtLogin = launchAtLogin
@@ -145,8 +134,7 @@ final class CascadingMenuController {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = item.button {
             button.target = self
-            button.action = #selector(toggleRootMenu(_:))
-            button.sendAction(on: [.leftMouseDown, .rightMouseDown])
+            button.action = #selector(togglePanel(_:))
             button.setAccessibilityLabel("HomoBox")
         }
         statusItem = item
@@ -157,7 +145,19 @@ final class CascadingMenuController {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.closeAll() }
+            MainActor.assumeIsolated { self?.closePanel() }
+        }
+
+        resignActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                // 仅当无系统模态弹窗（如文件选择/保存对话框）时在失活后自动收起面板
+                guard NSApp.modalWindow == nil else { return }
+                self?.closePanel()
+            }
         }
     }
 
@@ -177,278 +177,112 @@ final class CascadingMenuController {
         statusItem?.button?.image = image
     }
 
-    @objc private func toggleRootMenu(_ sender: AnyObject?) {
-        if entries.isEmpty {
-            openRootMenu()
+    @objc private func togglePanel(_ sender: AnyObject?) {
+        if coordinator.isPanelOpen {
+            closePanel()
         } else {
-            closeAll()
+            openPanel()
         }
     }
 
-    private func openRootMenu() {
+    func openPanel() {
         guard let button = statusItem?.button, let buttonWindow = button.window else { return }
         let buttonScreenRect = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
-
-        let (panel, hostingView) = makePanel(level: 0, route: nil)
-        let size = panel.frame.size
         let visibleFrame = visibleScreenFrame(for: buttonScreenRect)
 
-        // 贴紧状态栏图标下方，优先左对齐图标并限制在屏幕可见区域内
-        let x = clamp(buttonScreenRect.minX, min: visibleFrame.minX + 8, max: visibleFrame.maxX - size.width - 8)
-        let y = max(visibleFrame.minY + 8, buttonScreenRect.minY - 4 - size.height)
-        panel.setFrameOrigin(NSPoint(x: x, y: y))
+        let tipY = min(visibleFrame.maxY, buttonScreenRect.minY) - Self.statusBarGap
+        let availableHeight = tipY - visibleFrame.minY - Self.screenPadding
+        let height = min(Self.maxPanelHeight + LGPanelBubble.tipHeight, availableHeight)
+        let windowSize = NSSize(
+            width: Self.panelWidth + Self.shadowInset * 2,
+            height: height + Self.shadowInset
+        )
 
-        bindPanelSizeUpdates(panel: panel, hostingView: hostingView, visibleFrame: visibleFrame)
-        let entry = LevelEntry(level: 0, route: nil, panel: panel, hostingView: hostingView, expandedLeft: false)
-        entries = [entry]
-        syncRoutes()
+        let panel = ensurePanel(size: windowSize)
 
-        panel.orderFrontRegardless()
-        panel.makeKey()
-        button.highlight(true)
+        let preferredContentX = buttonScreenRect.midX - Self.panelWidth / 2
+        let contentX = clamp(
+            preferredContentX,
+            min: visibleFrame.minX + Self.screenPadding,
+            max: visibleFrame.maxX - Self.panelWidth - Self.screenPadding
+        )
+        coordinator.pointerX = buttonScreenRect.midX - contentX
+        let frameOrigin = NSPoint(x: contentX - Self.shadowInset, y: tipY - windowSize.height)
+        panel.setFrame(NSRect(origin: frameOrigin, size: windowSize), display: true)
+
+        coordinator.isPanelOpen = true
         core.setMenuOpen(true)
+        monitor.setPanelOpen(true)
+        button.highlight(true)
+
+        // 必须在展示窗口前调用 activate(ignoringOtherApps: true)，否则后台菜单栏应用无法从其他前台 App
+        // 接管激活态，会导致首帧 Liquid Glass 退化为灰暗的 Inactive 状态
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+        panel.makeMain()
         installMonitors()
     }
 
-    /// 安排展开下级子菜单（悬浮带防闪烁延迟；若正朝已展开的子级移动则延长延迟避免斜滑误触，点击立即展开）
-    func scheduleOpenSubmenu(_ route: MenuRoute, fromLevel parentLevel: Int, rowScreenRect: NSRect, immediate: Bool) {
-        hoverOpenTask?.cancel()
-        hoverCloseTask?.cancel()
-        openTargetLevel = nil
-        closeTargetLevel = nil
-
-        let targetLevel = parentLevel + 1
-        // 相同路由已展开时无需重建，只需关闭其更深子级
-        if let existing = entries.first(where: { $0.level == targetLevel }), existing.route == route {
-            if entries.contains(where: { $0.level > targetLevel }) {
-                scheduleCloseDeeper(than: targetLevel)
-            }
-            return
-        }
-
-        if immediate {
-            openSubmenu(route, fromLevel: parentLevel, rowScreenRect: rowScreenRect)
-            return
-        }
-
-        let delay: Duration = isMovingTowardSubmenu(fromLevel: parentLevel) ? .milliseconds(280) : .milliseconds(110)
-        openTargetLevel = targetLevel
-        hoverOpenTask = Task { [weak self] in
-            try? await Task.sleep(for: delay)
-            guard let self, !Task.isCancelled else { return }
-            self.openTargetLevel = nil
-            self.openSubmenu(route, fromLevel: parentLevel, rowScreenRect: rowScreenRect)
-        }
-    }
-
-    private func openSubmenu(_ route: MenuRoute, fromLevel parentLevel: Int, rowScreenRect: NSRect) {
-        guard let parentEntry = entries.first(where: { $0.level == parentLevel }) else { return }
-        let targetLevel = parentLevel + 1
-
-        // 先关闭同级及更深层的旧子菜单
-        closeFrom(level: targetLevel)
-
-        let (panel, hostingView) = makePanel(level: targetLevel, route: route)
-        let size = panel.frame.size
-        let parentFrame = parentEntry.panel.frame
-        let visibleFrame = visibleScreenFrame(for: parentFrame)
-
-        // 自动决定向左或向右展开：尽量沿用父级方向，空间不足时翻转到另一侧
-        let overlap: CGFloat = 3
-        let canFitRight = parentFrame.maxX - overlap + size.width <= visibleFrame.maxX - 8
-        let canFitLeft = parentFrame.minX + overlap - size.width >= visibleFrame.minX + 8
-
-        let preferLeft = parentEntry.expandedLeft || !canFitRight
-        let expandedLeft: Bool
-        let x: CGFloat
-        if preferLeft && canFitLeft {
-            expandedLeft = true
-            x = parentFrame.minX + overlap - size.width
-        } else if canFitRight {
-            expandedLeft = false
-            x = parentFrame.maxX - overlap
-        } else if canFitLeft {
-            expandedLeft = true
-            x = parentFrame.minX + overlap - size.width
-        } else {
-            expandedLeft = preferLeft
-            x = clamp(parentFrame.minX - size.width, min: visibleFrame.minX + 8, max: visibleFrame.maxX - size.width - 8)
-        }
-
-        // 顶部与父级触发行齐平（向上微调 6pt 以对齐内边距），超出屏幕上下边界时自动钳制
-        let desiredTop = rowScreenRect.maxY + 6
-        let maxTop = visibleFrame.maxY - 8
-        let minTop = visibleFrame.minY + 8 + size.height
-        let top = clamp(desiredTop, min: min(minTop, maxTop), max: maxTop)
-        let y = max(visibleFrame.minY + 8, top - size.height)
-
-        panel.setFrameOrigin(NSPoint(x: x, y: y))
-
-        bindPanelSizeUpdates(panel: panel, hostingView: hostingView, visibleFrame: visibleFrame)
-        let entry = LevelEntry(level: targetLevel, route: route, panel: panel, hostingView: hostingView, expandedLeft: expandedLeft)
-        entries.append(entry)
-        syncRoutes()
-
-        panel.orderFrontRegardless()
-    }
-
-    /// 鼠标悬浮到普通行上，延迟关闭更深层子菜单（正朝子面板斜移时放宽至 320ms，进入子菜单则自动取消）
-    func scheduleCloseDeeper(than level: Int) {
-        hoverOpenTask?.cancel()
-        openTargetLevel = nil
-        let targetLevel = level + 1
-        guard entries.contains(where: { $0.level >= targetLevel }) else { return }
-
-        if closeTargetLevel == targetLevel, hoverCloseTask != nil {
-            return
-        }
-        hoverCloseTask?.cancel()
-        closeTargetLevel = targetLevel
-        let delay: Duration = isMovingTowardSubmenu(fromLevel: level) ? .milliseconds(320) : .milliseconds(220)
-        hoverCloseTask = Task { [weak self] in
-            try? await Task.sleep(for: delay)
-            guard let self, !Task.isCancelled else { return }
-            self.closeTargetLevel = nil
-            self.closeFrom(level: targetLevel)
-        }
-    }
-
-    func cancelCloseIfEntering(level: Int) {
-        if let closeTargetLevel, level >= closeTargetLevel {
-            hoverCloseTask?.cancel()
-            hoverCloseTask = nil
-            self.closeTargetLevel = nil
-        }
-        if let openTargetLevel, level >= openTargetLevel {
-            hoverOpenTask?.cancel()
-            hoverOpenTask = nil
-            self.openTargetLevel = nil
-        }
-    }
-
-    /// 关闭指定层级及所有更深子级，保留父级菜单打开
-    func closeFrom(level: Int) {
-        hoverOpenTask?.cancel()
-        hoverCloseTask?.cancel()
-        openTargetLevel = nil
-        closeTargetLevel = nil
-
-        let toRemove = entries.filter { $0.level >= level }
-        guard !toRemove.isEmpty else { return }
-        for entry in toRemove.reversed() {
-            entry.hostingView.onFittingSizeChange = nil
-            entry.panel.orderOut(nil)
-        }
-        entries.removeAll { $0.level >= level }
-        syncRoutes()
-
-        if entries.isEmpty {
-            finishClosingAll()
-        }
-    }
-
-    /// 关闭最深的一层菜单（供 Esc 键逐级返回使用）
-    func closeDeepest() {
-        guard let deepest = entries.last else { return }
-        if deepest.level == 0 {
-            closeAll()
-        } else {
-            closeFrom(level: deepest.level)
-        }
-    }
-
-    /// 关闭全部菜单
-    func closeAll() {
-        hoverOpenTask?.cancel()
-        hoverCloseTask?.cancel()
-        openTargetLevel = nil
-        closeTargetLevel = nil
-
-        for entry in entries.reversed() {
-            entry.hostingView.onFittingSizeChange = nil
-            entry.panel.orderOut(nil)
-        }
-        entries.removeAll()
-        syncRoutes()
-        finishClosingAll()
-    }
-
-    private func finishClosingAll() {
+    func closePanel() {
+        guard coordinator.isPanelOpen || panel?.isVisible == true else { return }
+        panel?.orderOut(nil)
         statusItem?.button?.highlight(false)
-        mouseHistory.removeAll()
+        coordinator.isPanelOpen = false
         core.setMenuOpen(false)
+        monitor.setPanelOpen(false)
+        coordinator.onResetNavigation?()
         removeMonitors()
     }
 
     func openAppWindow(id: String) {
-        closeAll()
+        closePanel()
         windowOpener.open(id: id)
     }
 
-    // MARK: - 面板构造与尺寸自适应
-
-    private func makePanel(level: Int, route: MenuRoute?) -> (MenuPanel, MenuHostingView) {
-        let rootView = AnyView(
-            MenuLevelView(
-                level: level,
-                route: route,
-                core: core,
-                profileStore: profileStore,
-                coreVersion: coreVersion,
-                launchAtLogin: launchAtLogin,
-                coordinator: coordinator
-            )
-            .environment(\.controlActiveState, .active)
-        )
-
-        let hostingView = MenuHostingView(rootView: rootView)
-        // 保留 .intrinsicContentSize 以计算真实内容尺寸，并用 autoresizingMask 隔离窗口约束，
-        // 避免 NSWindow 先以底边为锚点自动缩放造成垂直抖动
-        hostingView.sizingOptions = [.intrinsicContentSize]
-        hostingView.autoresizingMask = [.width, .height]
-
-        let visualEffect = NSVisualEffectView()
-        visualEffect.material = .menu
-        visualEffect.blendingMode = .behindWindow
-        visualEffect.state = .active
-        visualEffect.wantsLayer = true
-        visualEffect.layer?.cornerRadius = 10
-        visualEffect.layer?.masksToBounds = true
-
-        // 先计算一次固有尺寸，使面板首帧即精确贴合内容高度
-        let fittingSize = hostingView.fittingSize
-        hostingView.frame = NSRect(origin: .zero, size: fittingSize)
-        visualEffect.frame = NSRect(origin: .zero, size: fittingSize)
-        visualEffect.addSubview(hostingView)
-        hostingView.markInitialSize(fittingSize)
-
-        let panel = MenuPanel(contentRect: NSRect(origin: .zero, size: fittingSize))
-        panel.contentView = visualEffect
-        panel.setContentSize(fittingSize)
-
-        return (panel, hostingView)
-    }
-
-    /// 监听 SwiftUI 固有尺寸变化（如切换策略组或订阅更新后条目增减），直接从顶部锚点向下缩放窗口
-    private func bindPanelSizeUpdates(
-        panel: MenuPanel,
-        hostingView: MenuHostingView,
-        visibleFrame: NSRect
+    func openProfileManagement(
+        selecting profileName: String? = nil,
+        editContent: Bool = false,
+        openAddSheet: Bool = false,
+        prefillSubscriptionURL: String? = nil
     ) {
-        let anchoredTop = panel.frame.maxY
-        hostingView.onFittingSizeChange = { [weak panel] newSize in
-            guard let panel else { return }
-            let oldFrame = panel.frame
-            guard abs(oldFrame.width - newSize.width) > 0.5 || abs(oldFrame.height - newSize.height) > 0.5 else {
-                return
-            }
-            let newY = max(visibleFrame.minY + 8, anchoredTop - newSize.height)
-            panel.setFrame(NSRect(x: oldFrame.origin.x, y: newY, width: newSize.width, height: newSize.height), display: true)
-        }
+        closePanel()
+        windowOpener.openProfileManagement(
+            selecting: profileName,
+            editContent: editContent,
+            openAddSheet: openAddSheet,
+            prefillSubscriptionURL: prefillSubscriptionURL
+        )
     }
 
-    private func syncRoutes() {
-        coordinator.syncActiveRoutes(from: entries.map { ($0.level, $0.route) })
+    private func ensurePanel(size: NSSize) -> MenuPanel {
+        if let panel {
+            return panel
+        }
+
+        let rootView = MenuBarRootView(
+            core: core,
+            monitor: monitor,
+            profileStore: profileStore,
+            coreVersion: coreVersion,
+            launchAtLogin: launchAtLogin,
+            coordinator: coordinator
+        )
+        // 顶边不留透明窗口区域，避免遮挡菜单栏图标。
+        .shadow(color: Color.black.opacity(0.12), radius: 8, x: 0, y: 3)
+        .padding([.horizontal, .bottom], Self.shadowInset)
+        .environment(\.controlActiveState, .active)
+
+        let hostingView = NSHostingView(rootView: rootView)
+        hostingView.sizingOptions = []
+        hostingView.autoresizingMask = [.width, .height]
+        hostingView.wantsLayer = true
+        hostingView.layer?.backgroundColor = NSColor.clear.cgColor
+        hostingView.frame = NSRect(origin: .zero, size: size)
+
+        let newPanel = MenuPanel(contentRect: NSRect(origin: .zero, size: size))
+        newPanel.contentView = hostingView
+        self.panel = newPanel
+        return newPanel
     }
 
     // MARK: - 全局与本地事件监听
@@ -458,74 +292,43 @@ final class CascadingMenuController {
 
         globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.closeAll()
+                guard let self, NSApp.modalWindow == nil else { return }
+                self.closePanel()
             }
         }
 
-        localEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown, .mouseMoved]) { [weak self] event in
+        localEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
             guard let self else { return event }
-            if event.type == .mouseMoved {
-                let mouseLocation = NSEvent.mouseLocation
-                self.recordMouseSample(mouseLocation)
-                // 直接在 AppKit 层按面板区域判断是否已进入深层菜单，避免非激活窗口下 SwiftUI onHover 漏报
-                if let hoveredLevel = self.entries.last(where: { $0.panel.frame.contains(mouseLocation) })?.level {
-                    self.cancelCloseIfEntering(level: hoveredLevel)
-                }
-                return event
-            }
+
             if event.type == .keyDown {
-                if event.keyCode == 53 { // Escape：逐级关闭最深子菜单
-                    self.closeDeepest()
+                if event.keyCode == 53 { // Escape：先通知面板内逐级返回，根页时关闭面板
+                    if self.coordinator.onEscape?() == true {
+                        return nil
+                    }
+                    self.closePanel()
                     return nil
                 }
                 if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
                    event.charactersIgnoringModifiers?.lowercased() == "q" {
-                    self.closeAll()
+                    self.closePanel()
                     NSApplication.shared.terminate(nil)
                     return nil
                 }
                 return event
             }
 
-            // 本地鼠标点击落在菜单面板和状态栏按钮之外时收起全部菜单
+            // 有模态面板（如文件导入/导出对话框）或弹出菜单时，不自动收起面板
+            guard NSApp.modalWindow == nil else { return event }
+            if let windowClass = event.window?.className, windowClass.contains("Menu") {
+                return event
+            }
+
             let mouseLocation = NSEvent.mouseLocation
-            if !self.isPointInsideMenusOrStatusButton(mouseLocation) {
-                self.closeAll()
+            if !self.isPointInsidePanelOrStatusButton(mouseLocation) {
+                self.closePanel()
             }
             return event
         }
-    }
-
-    private func recordMouseSample(_ point: NSPoint) {
-        let now = ContinuousClock.now
-        mouseHistory.append((point, now))
-        mouseHistory.removeAll { now - $0.time > .milliseconds(180) }
-    }
-
-    /// 判断光标是否正从父级菜单斜向移动至已展开的子级面板，用于降低斜滑误触发概率
-    private func isMovingTowardSubmenu(fromLevel parentLevel: Int) -> Bool {
-        guard let child = entries.first(where: { $0.level == parentLevel + 1 }) else { return false }
-        let current = NSEvent.mouseLocation
-        guard let anchor = mouseHistory.first(where: { hypot(current.x - $0.point.x, current.y - $0.point.y) >= 4 })?.point else {
-            return false
-        }
-
-        let childFrame = child.panel.frame
-        let edgeX = child.expandedLeft ? childFrame.maxX : childFrame.minX
-        let dxToEdge = edgeX - anchor.x
-        let dxCursor = current.x - anchor.x
-
-        if child.expandedLeft {
-            guard dxCursor < -1, dxToEdge < 0 else { return false }
-        } else {
-            guard dxCursor > 1, dxToEdge > 0 else { return false }
-        }
-
-        let padding: CGFloat = 12
-        let minSlope = (childFrame.minY - padding - anchor.y) / abs(dxToEdge)
-        let maxSlope = (childFrame.maxY + padding - anchor.y) / abs(dxToEdge)
-        let cursorSlope = (current.y - anchor.y) / abs(dxCursor)
-        return cursorSlope >= minSlope && cursorSlope <= maxSlope
     }
 
     private func removeMonitors() {
@@ -539,8 +342,10 @@ final class CascadingMenuController {
         }
     }
 
-    private func isPointInsideMenusOrStatusButton(_ screenPoint: NSPoint) -> Bool {
-        if entries.contains(where: { $0.panel.frame.contains(screenPoint) }) {
+    private func isPointInsidePanelOrStatusButton(_ screenPoint: NSPoint) -> Bool {
+        if let panel, panel.isVisible,
+           panel.frame.insetBy(dx: Self.shadowInset, dy: 0).contains(screenPoint),
+           screenPoint.y >= panel.frame.minY + Self.shadowInset {
             return true
         }
         if let button = statusItem?.button, let window = button.window {
@@ -564,46 +369,28 @@ final class CascadingMenuController {
     }
 }
 
-/// 在 SwiftUI 布局完成后主动上报变化后的固有尺寸，避免 NSWindow 先按底边自动缩放产生垂直抖动
-private final class MenuHostingView: NSHostingView<AnyView> {
-    var onFittingSizeChange: ((NSSize) -> Void)?
-    private var lastReportedSize: NSSize = .zero
+/// 兼容旧类名引用
+typealias CascadingMenuController = MenuPanelController
 
-    func markInitialSize(_ size: NSSize) {
-        lastReportedSize = size
-    }
-
-    override func layout() {
-        super.layout()
-        let intrinsic = intrinsicContentSize
-        let size = intrinsic.width > 0 && intrinsic.height > 0 ? intrinsic : fittingSize
-        guard size.width > 0, size.height > 0 else { return }
-        if abs(size.width - lastReportedSize.width) > 0.5 || abs(size.height - lastReportedSize.height) > 0.5 {
-            lastReportedSize = size
-            onFittingSizeChange?(size)
-        }
-    }
-}
-
-/// 无边框、非激活式浮动菜单面板，不抢占前台应用焦点
-private final class MenuPanel: NSPanel {
+/// 无边框透明液态玻璃菜单窗口：使用标准 NSWindow（非 floating panel）并允许成为 key/main，
+/// 确保打开首帧即获得 macOS 26 活跃态 Liquid Glass 渲染与搜索框键盘焦点
+private final class MenuPanel: NSWindow {
     init(contentRect: NSRect) {
         super.init(
             contentRect: contentRect,
-            styleMask: [.borderless, .nonactivatingPanel],
+            styleMask: [.borderless],
             backing: .buffered,
             defer: false
         )
-        level = .popUpMenu
-        isFloatingPanel = true
+        level = .statusBar
         hidesOnDeactivate = false
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = true
+        hasShadow = false
         isMovable = false
     }
 
     override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
+    override var canBecomeMain: Bool { true }
 }

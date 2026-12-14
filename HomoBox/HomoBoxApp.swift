@@ -21,6 +21,21 @@ nonisolated enum ProxyMode: String, CaseIterable, Identifiable, Codable {
     }
 }
 
+enum AppAppearance: String {
+    case system, light, dark
+
+    static let key = "appAppearance"
+
+    func apply() {
+        let appearance: NSAppearance? = switch self {
+        case .system: nil
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
+        }
+        NSApplication.shared.appearance = appearance
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 应用内主动重启时跳过退出确认弹窗
     static var isRestarting = false
@@ -32,7 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return .terminateNow
         }
 
-        NSApplication.shared.activate()
+        NSApplication.shared.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = String(localized: "Are you sure you want to quit HomoBox?")
         alert.informativeText = String(localized: "The core will stop running after quitting.")
@@ -84,10 +99,13 @@ struct HomoBoxApp: App {
     @State private var launchAtLogin: LaunchAtLogin
     @State private var profileStore: ProfileStore
     @State private var core: CoreManager
+    @State private var monitor: CoreMonitor
     @State private var windowOpener: WindowOpener
-    @State private var menuController: CascadingMenuController
+    @State private var menuController: MenuPanelController
 
     init() {
+        let savedAppearance = UserDefaults.standard.string(forKey: AppAppearance.key)
+        (savedAppearance.flatMap(AppAppearance.init(rawValue:)) ?? .system).apply()
         CoreDirectory.installBundledIfNeeded()
         let coreVersion = CoreVersionMonitor()
         let launchAtLogin = LaunchAtLogin()
@@ -100,9 +118,11 @@ struct HomoBoxApp: App {
             }
         }
 
+        let monitor = CoreMonitor(core: core)
         let windowOpener = WindowOpener()
-        let menuController = CascadingMenuController(
+        let menuController = MenuPanelController(
             core: core,
+            monitor: monitor,
             profileStore: profileStore,
             coreVersion: coreVersion,
             launchAtLogin: launchAtLogin,
@@ -113,6 +133,7 @@ struct HomoBoxApp: App {
         _launchAtLogin = State(initialValue: launchAtLogin)
         _profileStore = State(initialValue: profileStore)
         _core = State(initialValue: core)
+        _monitor = State(initialValue: monitor)
         _windowOpener = State(initialValue: windowOpener)
         _menuController = State(initialValue: menuController)
     }
@@ -124,6 +145,7 @@ struct HomoBoxApp: App {
             ProfileManagementView()
                 .environment(core)
                 .environment(profileStore)
+                .environment(windowOpener.profileRequest)
         }
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)

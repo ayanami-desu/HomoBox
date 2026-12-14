@@ -1,36 +1,38 @@
 # HomoBox
 
-一个极简的 macOS 菜单栏 [mihomo](https://github.com/MetaCubeX/mihomo) 客户端。
+一个为 macOS 26+ 打造的极简原生 Liquid Glass 菜单栏 [mihomo](https://github.com/MetaCubeX/mihomo) 客户端。
 
 ## 为什么做这个
 
-mihomo 内核本身就能托管 Web 面板（`external-ui` / [metacubexd](https://github.com/MetaCubeX/metacubexd)），把节点、连接、规则、测速都已经做得很好了。可现在的客户端大多还要自己再造一个面板，功能重复，体积和复杂度也跟着上去了——内核：我自己有面板啊？
+mihomo 内核本身就能托管 Web 面板（`external-ui` / [zashboard](https://github.com/Zephyruso/zashboard)），把连接明细、规则命中与完整拓扑都已经做得很好了。可不少客户端还要自己再造一套重型面板，体积和复杂度也跟着上去了——内核：我自己有面板啊？
 
-HomoBox 的想法很简单：**只做内核做不了的事，其余的交给内核和它自带的面板。**
+HomoBox 的想法很简单：**把日常高频操作收进原生液态玻璃菜单栏单页，完整连接与规则分析一键交给内核托管面板。**
 
-- 管理内核进程、配置文件、订阅更新、覆写、TUN 授权这类「客户端」的活，由 HomoBox 负责
-- 查看连接、规则、测速这类「面板」的活，一键打开内核托管的面板即可；内核日志另有轻量查看窗口
-- 日常最常用的操作（切换模式、切换节点、开关网卡代理）放在菜单栏里，不用打开面板
+- 管理内核进程、配置文件、订阅更新、覆写、TUN 授权、Provider 更新与实时日志等「客户端」职责，由 HomoBox 原生负责
+- 菜单栏内以唯一透明液态玻璃单页呈现 4 个高频标签（**概览 / 策略组 / 配置 / 日志**）与二级前进/后退页面，跟随系统浅色与深色模式
+- 查看完整连接明细与规则命中，一键打开内核托管的 zashboard 面板即可；另有独立的 `CoreLogView` 日志窗口与 `ProfileManagementView` 配置管理窗口
 
-没有主窗口，没有 Dock 图标，只有一个菜单栏图标。
+没有复杂主窗口，没有 Dock 图标，只有一个菜单栏图标。
 
 ## 功能
 
-- **内置内核**：内置最新 mihomo alpha 内核，可在菜单内检查更新与重启
-- **内核托管面板**：一键打开 mihomo 托管的面板，自动带上地址和密钥，默认使用 metacubexd（也可通过 `external-ui-url` 更换）
-- **配置管理**：支持订阅链接和本地配置文件（YAML）；订阅可自动更新（默认采用订阅提供的 `profile-update-interval`）；可在应用内编辑本地配置、查看订阅配置
+- **原生 Liquid Glass 单页菜单栏**：基于 macOS 26 原生 `.regular` Liquid Glass 与唯一无边框透明 `NSPanel`（`400 × 580pt`），支持单页前进/后退、`Esc` 逐级返回、点击外部收起与 `⌘Q` 退出
+- **概览页**：一键切换代理方式（TUN 网卡代理 / 系统代理 / 关闭）与代理模式（规则 / 全局 / 直连），查看主/次出口与延迟色条、实时上下行流量速率与动态曲线、累计流量、运行时长及手动按需出口 IP 检测
+- **策略组页**：主策略组全量展开与批量测速、分流策略组双列卡片网格，支持进入二级详情页搜索节点与单节点测速
+- **配置页与独立管理窗口**：切换配置、开关订阅自动更新、从剪贴板/本地文件/订阅链接快速导入，支持 Proxy Providers 与 Rule Providers 单条或全量更新；独立配置管理窗口采用 macOS 26 原生 `NavigationSplitView` 边栏与单层内嵌卡编辑器
+- **实时日志**：菜单栏内支持基于 WebSocket 的实时彩色分级日志流（`DEBUG / INFO / WARN / ERROR` 过滤、关键字搜索、清除与导出）；独立日志窗口持续 tail `Home/mihomo.log`（每次启动时清空）并支持关键字搜索过滤
+- **内置内核**：内置最新 mihomo alpha 内核，可在菜单栏内核管理页检查更新与重启
+- **内核托管面板**：一键打开 mihomo 托管的面板，自动带上地址和密钥，默认使用 zashboard（也可通过 `external-ui-url` 更换）
 - **配置校验**：导入、编辑、更新配置以及保存配置覆写时，都会先用 `mihomo -t` 完整校验，配置有问题不会被应用；全局覆写保存时只校验 YAML 格式
 - **覆写**：分为「配置覆写」（只对单个配置生效）和「全局覆写」（对所有配置生效），按深度合并规则合并
-- **菜单栏快捷操作**：切换代理模式（规则 / 全局 / 直连）、在策略组中切换节点（显示延迟与测速）、关闭所有连接、开关系统代理、重启内核
 - **网卡代理（TUN）**：只需授权一次；开启时自动补全 fake-ip DNS（配置已显式指定其他 `enhanced-mode` 时除外）
-- **核心日志**：从菜单打开日志窗口，实时查看内核日志（`Home/mihomo.log`，每次启动时清空）
 - **按 Wi-Fi 切换**：为每个 Wi-Fi 网络（另有一组设置适用于所有其他网络）分别指定配置文件、TUN 模式和代理模式；定位服务权限（macOS 读取 Wi-Fi 名称所必需）只在该功能开启时请求
 - **与面板同步**：在面板中修改模式、切换节点等操作会同步回菜单栏，下次重启内核仍然保留
 - **开机自启**
 
 ## 系统要求
 
-- macOS 15 或更高版本
+- macOS 26 或更高版本
 - Apple 芯片（M 系列），不支持 Intel
 
 ## 安装
@@ -56,7 +58,7 @@ DMG 内置的 mihomo alpha 内核在首次启动时会被复制到内核目录�
 想自己选择内核版本时，按以下步骤放入：
 
 1. 从 [mihomo Releases](https://github.com/MetaCubeX/mihomo/releases) 下载 `mihomo-darwin-arm64-*.gz` 并解压
-2. 在菜单栏中点击内核头部打开内核菜单，选择「打开内核目录」，把解压出的可执行文件放进去并**命名为 `mihomo`**
+2. 在菜单栏点击顶部内核状态头进入「内核管理」，选择「打开内核目录」，把解压出的可执行文件放进去并**命名为 `mihomo`**
 3. 赋予执行权限并移除隔离属性：
 
    ```sh
@@ -116,7 +118,7 @@ DMG 内置的 mihomo alpha 内核在首次启动时会被复制到内核目录�
 
 ## 从源码构建
 
-需要 Xcode 27 或更高版本（工程格式 `objectVersion 110`，项目使用 Swift 6.2 和 Icon Composer 图标）。
+需要 Xcode 27 或更高版本（macOS 26 SDK，工程格式 `objectVersion 110`，项目使用 Swift 6.2 和 Icon Composer 图标）。
 
 ```sh
 git clone <仓库地址>
@@ -139,7 +141,7 @@ open HomoBox.xcodeproj
 ## 致谢
 
 - [mihomo](https://github.com/MetaCubeX/mihomo)
-- [metacubexd](https://github.com/MetaCubeX/metacubexd)
+- [zashboard](https://github.com/Zephyruso/zashboard)
 - [Yams](https://github.com/jpsim/Yams)
 - ClashBar、[clash-verge-rev](https://github.com/clash-verge-rev/clash-verge-rev)：参考了 TUN 授权与 DNS 处理的思路
 

@@ -44,11 +44,15 @@ nonisolated struct ProxyGroup: Identifiable, Equatable {
 
     /// 菜单中展示的策略组
     var name: String
+    var type: String
     var now: String?
     var testURL: String?
     var members: [Member]
     /// mihomo 允许手动切换 Selector/URLTest/Fallback
     var isSelectable: Bool
+
+    var isAuto: Bool { type == "URLTest" || type == "Fallback" || type == "LoadBalance" }
+    var selectedMember: Member? { now.flatMap { n in members.first { $0.name == n } } }
 
     var id: String { name }
 
@@ -72,7 +76,7 @@ nonisolated struct ProxyGroup: Identifiable, Equatable {
             let members = all.map { Member(name: $0, delay: delay(of: $0, testURL: proxy.testUrl, in: proxies, cache: &delayCache)) }
             let isSelectable = selectableGroupTypes.contains(proxy.type)
             let testURL = proxy.testUrl.flatMap { $0.isEmpty ? nil : $0 }
-            return ProxyGroup(name: name, now: proxy.now, testURL: testURL, members: members, isSelectable: isSelectable)
+            return ProxyGroup(name: name, type: proxy.type, now: proxy.now, testURL: testURL, members: members, isSelectable: isSelectable)
         }
     }
 
@@ -118,15 +122,24 @@ nonisolated struct ProxyGroup: Identifiable, Equatable {
             groupTestURL: testURL,
             in: proxies
         )
-        let resolved: Int?
-        if reachedLeaf, let proxy = proxies[targetName] {
-            let history = resolvedTestURL.flatMap { proxy.extra?[$0]?.history }.flatMap { $0.isEmpty ? nil : $0 } ?? proxy.history
-            resolved = history?.last?.delay
-        } else {
-            resolved = nil
+        var resolved: Int?
+        if reachedLeaf, let leafProxy = proxies[targetName] {
+            resolved = Self.extractDelay(from: leafProxy, testURL: resolvedTestURL)
+        }
+        // 叶子节点尚无测速记录时，回退读取该策略组自身通过 /group/{group}/delay 或 /proxies/{group}/delay 记录的延迟
+        if resolved == nil, targetName != name, let directProxy = proxies[name] {
+            resolved = Self.extractDelay(from: directProxy, testURL: testURL ?? resolvedTestURL)
         }
 
         cache[initialKey] = resolved.map(CachedDelay.value) ?? CachedDelay.missing
         return resolved
+    }
+
+    private static func extractDelay(from proxy: CoreController.Proxy, testURL: String?) -> Int? {
+        let history = testURL
+            .flatMap { proxy.extra?[$0]?.history }
+            .flatMap { $0.isEmpty ? nil : $0 }
+            ?? proxy.history
+        return history?.last?.delay
     }
 }

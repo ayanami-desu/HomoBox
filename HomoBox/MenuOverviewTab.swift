@@ -88,16 +88,13 @@ struct MenuOverviewTab: View {
     }
 
     var body: some View {
-        ScrollView(showsIndicators: false) {
+        MenuPageScrollView {
             VStack(alignment: .leading, spacing: LG.Space.sm) {
                 heroCard
                 trafficSection
                 networkTools
             }
-            .padding(LG.Space.sm)
         }
-        .scrollIndicators(.never)
-        .lgScrollEdgeFade(top: 6, bottom: 10)
     }
 
     // MARK: - 主出口卡

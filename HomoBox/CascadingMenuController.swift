@@ -48,15 +48,29 @@ final class WindowOpener {
     }
 }
 
+/// 菜单栏面板尺寸约束：宽度固定，主体高度随当前页面内容自适应，最高 600pt
+enum MenuPanelLayout {
+    nonisolated static let width: CGFloat = 400
+    nonisolated static let maxBodyHeight: CGFloat = 600
+}
+
 /// 菜单栏单面板与内部视图共享的交互协调器
 @Observable
 final class MenuPanelCoordinator {
     var pointerX: CGFloat = 0
     var isPanelOpen: Bool = false
+    /// 当前页面内容所需的面板主体高度（由 MenuBarRootView 测量后上报）
+    @ObservationIgnored var desiredBodyHeight: CGFloat?
     /// 由 MenuBarRootView 注册：处于二级页时出栈并返回 true；处于根页时返回 false 由控制器关闭面板
     @ObservationIgnored var onEscape: (() -> Bool)?
     @ObservationIgnored var onPanelClose: (() -> Void)?
     @ObservationIgnored weak var controller: MenuPanelController?
+
+    func updateDesiredBodyHeight(_ height: CGFloat) {
+        guard desiredBodyHeight != height else { return }
+        desiredBodyHeight = height
+        controller?.updatePanelBodyHeight()
+    }
 
     func closePanel() {
         controller?.closePanel()
@@ -81,12 +95,10 @@ final class MenuPanelCoordinator {
     }
 }
 
-/// 管理状态栏图标与唯一无边框透明单 NSPanel（400 × 600pt）：
+/// 管理状态栏图标与唯一无边框透明单 NSPanel（宽 400pt、高度随页面内容自适应最高 600pt）：
 /// - 气泡尖对准状态栏图标，主体限制在屏幕可见区域内
 /// - 不加 .nonactivatingPanel 以支持面板内搜索框正常输入，Esc 逐级返回并在根页关闭，点击外部自动关闭
 final class MenuPanelController {
-    private static let panelWidth: CGFloat = 400
-    private static let maxPanelHeight: CGFloat = 600
     private static let shadowInset: CGFloat = 28
     private static let screenPadding: CGFloat = 8
     private static let statusBarGap: CGFloat = 2
@@ -184,6 +196,13 @@ final class MenuPanelController {
         }
     }
 
+    private var maxBodyHeight = MenuPanelLayout.maxBodyHeight
+
+    private var windowHeight: CGFloat {
+        let bodyHeight = min(coordinator.desiredBodyHeight ?? maxBodyHeight, maxBodyHeight)
+        return bodyHeight + LGPanelBubble.tipHeight + Self.shadowInset
+    }
+
     func openPanel() {
         guard let button = statusItem?.button, let buttonWindow = button.window else { return }
         let buttonScreenRect = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
@@ -191,25 +210,26 @@ final class MenuPanelController {
 
         let tipY = min(visibleFrame.maxY, buttonScreenRect.minY) - Self.statusBarGap
         let availableHeight = tipY - visibleFrame.minY - Self.screenPadding
-        let height = min(Self.maxPanelHeight + LGPanelBubble.tipHeight, availableHeight)
+        maxBodyHeight = max(0, min(MenuPanelLayout.maxBodyHeight, availableHeight - LGPanelBubble.tipHeight))
         let windowSize = NSSize(
-            width: Self.panelWidth + Self.shadowInset * 2,
-            height: height + Self.shadowInset
+            width: MenuPanelLayout.width + Self.shadowInset * 2,
+            height: windowHeight
         )
 
         let panel = ensurePanel(size: windowSize)
 
-        let preferredContentX = buttonScreenRect.midX - Self.panelWidth / 2
+        let preferredContentX = buttonScreenRect.midX - MenuPanelLayout.width / 2
         let contentX = clamp(
             preferredContentX,
             min: visibleFrame.minX + Self.screenPadding,
-            max: visibleFrame.maxX - Self.panelWidth - Self.screenPadding
+            max: visibleFrame.maxX - MenuPanelLayout.width - Self.screenPadding
         )
         coordinator.pointerX = buttonScreenRect.midX - contentX
         let frameOrigin = NSPoint(x: contentX - Self.shadowInset, y: tipY - windowSize.height)
         panel.setFrame(NSRect(origin: frameOrigin, size: windowSize), display: true)
 
         coordinator.isPanelOpen = true
+        updatePanelBodyHeight()
         core.setMenuOpen(true)
         monitor.setPanelOpen(true)
         button.highlight(true)
@@ -231,6 +251,17 @@ final class MenuPanelController {
         monitor.setPanelOpen(false)
         coordinator.onPanelClose?()
         removeMonitors()
+    }
+
+    /// 按 MenuBarRootView 上报的内容高度调整已打开面板的高度，保持顶部气泡尖位置不动
+    func updatePanelBodyHeight() {
+        guard let panel, coordinator.isPanelOpen else { return }
+        let windowHeight = self.windowHeight
+        guard abs(panel.frame.height - windowHeight) > 0.5 else { return }
+        var frame = panel.frame
+        frame.origin.y = frame.maxY - windowHeight
+        frame.size.height = windowHeight
+        panel.setFrame(frame, display: true)
     }
 
     func openAppWindow(id: String) {

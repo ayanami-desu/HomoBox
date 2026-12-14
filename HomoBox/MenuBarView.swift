@@ -45,7 +45,39 @@ enum MenuSubRoute: Hashable {
     case settings
 }
 
-/// 菜单栏面板唯一根视图，由 MenuPanelController 挂载在 400 × 600pt 无边框透明 NSPanel 中
+private struct MenuContentHeight: PreferenceKey {
+    nonisolated static let defaultValue: CGFloat? = nil
+
+    nonisolated static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
+        value = nextValue() ?? value
+    }
+}
+
+/// 测量滚动内容的自然高度，不用窗口高度反向约束内容。
+struct MenuPageScrollView<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        ScrollView {
+            content
+                .padding(LG.Space.sm)
+                .background {
+                    GeometryReader { geometry in
+                        Color.clear.preference(key: MenuContentHeight.self, value: geometry.size.height)
+                    }
+                }
+        }
+        .scrollIndicators(.never)
+        .lgScrollEdgeFade(top: 6, bottom: 8)
+    }
+}
+
+private enum MenuPage: Hashable {
+    case tab(MenuTab)
+    case detail(MenuSubRoute)
+}
+
+/// 菜单栏面板唯一根视图，由 MenuPanelController 挂载在宽 400pt、高度随内容自适应最高 600pt 的无边框透明 NSPanel 中
 struct MenuBarRootView: View {
     var core: CoreManager
     var monitor: CoreMonitor
@@ -66,6 +98,9 @@ struct MenuBarRootView: View {
     @State private var isHeaderHovered = false
     @State private var isProxyMenuPresented = false
     @State private var presentedSplitGroup: String?
+    @State private var measuredContent: (page: MenuPage, height: CGFloat)?
+    @State private var measuredHeader: (isDetail: Bool, height: CGFloat)?
+    @State private var footerHeight: CGFloat = 0
 
     private var currentSubRoute: MenuSubRoute? {
         pushStack.last
@@ -96,21 +131,58 @@ struct MenuBarRootView: View {
         }
     }
 
+    private var currentPage: MenuPage {
+        currentSubRoute.map(MenuPage.detail) ?? .tab(activeTab)
+    }
+
+    private var desiredBodyHeight: CGFloat? {
+        switch currentPage {
+        case .tab(.logs):
+            return 550
+        case .detail(.groupDetail):
+            return MenuPanelLayout.maxBodyHeight
+        default:
+            guard let measuredContent, measuredContent.page == currentPage,
+                  let measuredHeader, measuredHeader.isDetail == (currentSubRoute != nil),
+                  footerHeight > 0 else { return nil }
+            return measuredHeader.height + measuredContent.height + footerHeight
+        }
+    }
+
     var body: some View {
         LGPanelShell(pointerX: coordinator.pointerX) {
             VStack(spacing: 0) {
-                headerArea
-                LGHairlineDivider(inset: 0)
+                VStack(spacing: 0) {
+                    headerArea
+                    LGHairlineDivider(inset: 0)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    measuredHeader = (currentSubRoute != nil, height)
+                }
                 contentArea
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                LGHairlineDivider(inset: 0)
-                bottomBar
+                VStack(spacing: 0) {
+                    LGHairlineDivider(inset: 0)
+                    bottomBar
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    footerHeight = height
+                }
             }
         }
-        .frame(width: 400)
+        .frame(width: MenuPanelLayout.width)
+        .onChange(of: desiredBodyHeight, initial: true) { _, height in
+            guard let height else { return }
+            coordinator.updateDesiredBodyHeight(height)
+        }
         .onAppear {
             registerCoordinatorCallbacks()
             syncLogsActivity()
+        }
+        .onChange(of: currentPage) { _, page in
+            if measuredContent?.page != page { measuredContent = nil }
         }
         .onChange(of: activeTab) {
             syncLogsActivity()
@@ -205,6 +277,7 @@ struct MenuBarRootView: View {
                     } label: {
                         Text(verbatim: tab.localizedTitle)
                             .font(selected ? LG.Typography.bodySemibold : LG.Typography.bodyRegular)
+                            .transaction { $0.animation = nil }
                             .foregroundStyle(selected ? LG.Accent.readableBlue(for: colorScheme) : Color.secondary)
                             .frame(maxWidth: .infinity)
                             .frame(height: LG.ControlHeight.sm)
@@ -413,18 +486,24 @@ struct MenuBarRootView: View {
 
     // MARK: - 主内容区（支持二级前进/后退与一级 Tab 方向切换）
 
-    @ViewBuilder
     private var contentArea: some View {
-        ZStack {
-            if let route = currentSubRoute {
-                subRouteContent(route)
-                    .id(route)
-                    .transition(routeTransition)
-            } else {
-                tabContent(activeTab)
-                    .id(activeTab)
-                    .transition(tabTransition)
+        let page = currentPage
+        return ZStack {
+            Group {
+                switch page {
+                case .detail(let route):
+                    subRouteContent(route)
+                case .tab(let tab):
+                    tabContent(tab)
+                }
             }
+            .onPreferenceChange(MenuContentHeight.self) { height in
+                // 转场期间旧页面仍可能上报高度。
+                guard page == currentPage, let height else { return }
+                measuredContent = (page, height)
+            }
+            .id(page)
+            .transition(currentSubRoute == nil ? tabTransition : routeTransition)
         }
         .clipped()
     }

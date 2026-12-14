@@ -289,15 +289,12 @@ struct CoreManagementSubView: View {
     }
 
     var body: some View {
-        ScrollView(showsIndicators: false) {
+        MenuPageScrollView {
             VStack(spacing: LG.Space.sm) {
                 statusCard
                 actionsCard
             }
-            .padding(LG.Space.sm)
         }
-        .scrollIndicators(.never)
-        .lgScrollEdgeFade(top: 6, bottom: 10)
     }
 
     private var statusCard: some View {
@@ -462,7 +459,7 @@ struct SettingsSubView: View {
     }
 
     var body: some View {
-        ScrollView(showsIndicators: false) {
+        MenuPageScrollView {
             VStack(alignment: .leading, spacing: LG.Space.smMd) {
                 sectionGroup(title: "Appearance") {
                     AppearancePicker()
@@ -539,10 +536,7 @@ struct SettingsSubView: View {
                     }
                 }
             }
-            .padding(LG.Space.sm)
         }
-        .scrollIndicators(.never)
-        .lgScrollEdgeFade(top: 6, bottom: 10)
         .onAppear {
             launchAtLogin.refresh()
         }

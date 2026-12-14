@@ -14,7 +14,7 @@ struct MenuProfilesTab: View {
     var onPush: (MenuSubRoute) -> Void
 
     var body: some View {
-        ScrollView(showsIndicators: false) {
+        MenuPageScrollView {
             VStack(alignment: .leading, spacing: LG.Space.sm) {
                 currentProfileCard
                 if profileStore.profiles.count > 1 || profileStore.selected == nil {
@@ -22,10 +22,7 @@ struct MenuProfilesTab: View {
                 }
                 profileTools
             }
-            .padding(LG.Space.sm)
         }
-        .scrollIndicators(.never)
-        .lgScrollEdgeFade(top: 6, bottom: 10)
     }
 
     // MARK: - 1. 当前配置卡
@@ -321,7 +318,7 @@ struct ProxyProvidersSubView: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        ScrollView(showsIndicators: false) {
+        MenuPageScrollView {
             VStack(spacing: LG.Space.sm) {
                 if core.status != .running {
                     emptyCard(
@@ -354,10 +351,7 @@ struct ProxyProvidersSubView: View {
                     }
                 }
             }
-            .padding(LG.Space.sm)
         }
-        .scrollIndicators(.never)
-        .lgScrollEdgeFade(top: 6, bottom: 10)
     }
 
     private func proxyProviderRow(_ provider: ProxyProviderInfo) -> some View {
@@ -475,7 +469,7 @@ struct RuleProvidersSubView: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        ScrollView(showsIndicators: false) {
+        MenuPageScrollView {
             VStack(spacing: LG.Space.sm) {
                 if core.status != .running {
                     emptyCard(
@@ -508,10 +502,7 @@ struct RuleProvidersSubView: View {
                     }
                 }
             }
-            .padding(LG.Space.sm)
         }
-        .scrollIndicators(.never)
-        .lgScrollEdgeFade(top: 6, bottom: 10)
     }
 
     private func ruleProviderRow(_ provider: RuleProviderInfo) -> some View {

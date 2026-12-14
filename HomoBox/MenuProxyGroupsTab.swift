@@ -16,7 +16,7 @@ struct MenuProxyGroupsTab: View {
     }
 
     var body: some View {
-        ScrollView(showsIndicators: false) {
+        MenuPageScrollView {
             VStack(alignment: .leading, spacing: LG.Space.sm) {
                 if let primary = primaryGroup {
                     primaryGroupCard(primary)
@@ -29,10 +29,7 @@ struct MenuProxyGroupsTab: View {
                     emptyCard
                 }
             }
-            .padding(LG.Space.sm)
         }
-        .scrollIndicators(.never)
-        .lgScrollEdgeFade(top: 6, bottom: 10)
     }
 
     private func primaryGroupCard(_ group: ProxyGroup) -> some View {

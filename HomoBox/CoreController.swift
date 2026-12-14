@@ -467,6 +467,11 @@ nonisolated struct CoreController {
         try await send("DELETE", "/connections")
     }
 
+    /// POST /cache/dns/flush，清空内核 DNS 缓存
+    func flushDNSCache() async throws {
+        try await send("POST", "/cache/dns/flush")
+    }
+
     /// PUT /configs，以完整配置内容重新加载内核
     func reloadConfigs(payload: String) async throws {
         try await send("PUT", "/configs?force=true", body: ["path": "", "payload": payload], timeout: 30)

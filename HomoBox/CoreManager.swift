@@ -32,9 +32,14 @@ final class CoreManager {
                 if startedAt == nil {
                     startedAt = Date()
                 }
+                lastPrimaryNetwork = networkMonitor?.state ?? PrimaryNetworkState()
+                if dnsMonitor?.servers != loadedDNSServers {
+                    systemDNSDidChange()
+                }
                 startSync()
             } else {
                 stopSync()
+                cancelNetworkRecovery()
                 startedAt = nil
                 proxies = [:]
                 proxyProviderByName = [:]
@@ -123,7 +128,12 @@ final class CoreManager {
     @ObservationIgnored private var dnsMonitor: SystemDNSMonitor?
     /// 内核最近一次加载配置时的系统 DNS 服务器
     @ObservationIgnored private var loadedDNSServers: [String] = []
-    @ObservationIgnored private var dnsChangeTask: Task<Void, Never>?
+    @ObservationIgnored private var isSleeping = false
+    @ObservationIgnored private var networkMonitor: SystemNetworkMonitor?
+    @ObservationIgnored private var lastPrimaryNetwork = PrimaryNetworkState()
+    @ObservationIgnored private var needsNetworkRecovery = false
+    @ObservationIgnored private var recoveryGeneration: UInt64 = 0
+    @ObservationIgnored private var networkRecoveryTask: Task<Void, Never>?
     /// 菜单展开期间才会在后台定时同步中刷新 /proxies
     @ObservationIgnored private var isMenuOpen = false
     /// 内核监听的代理端口，混合端口同时服务 HTTP 和 SOCKS
@@ -131,6 +141,7 @@ final class CoreManager {
     /// 已写入系统代理的端口，端口不变时不再重复设置
     @ObservationIgnored private var appliedProxyPorts: ProxyPorts?
     @ObservationIgnored private static let syncInterval = Duration.seconds(3)
+    @ObservationIgnored private static let networkSettleInterval = Duration.milliseconds(1500)
     @ObservationIgnored private static let modeKey = "proxyMode"
     @ObservationIgnored private static let tunKey = "tunEnabled"
     @ObservationIgnored private static let systemProxyKey = "systemProxyEnabled"
@@ -173,6 +184,30 @@ final class CoreManager {
 
         dnsMonitor = SystemDNSMonitor { [weak self] in
             self?.systemDNSDidChange()
+        }
+
+        networkMonitor = SystemNetworkMonitor { [weak self] state in
+            self?.primaryNetworkDidChange(state)
+        }
+
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        workspaceCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.systemWillSleep()
+            }
+        }
+        workspaceCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.systemDidWake()
+            }
         }
 
         // 上次异常退出可能遗留了未恢复的系统代理设置
@@ -656,23 +691,107 @@ final class CoreManager {
         }
     }
 
-    /// mihomo 的 system DNS 读到可用的服务器后缓存 5 分钟。开机时内核先于网络启动，可能缓存了过渡阶段
-    /// 不可用的服务器（例如关闭 IPv6 时的 IPv6 服务器），导致断网；系统 DNS 变化后重载配置使其重新读取
     private func systemDNSDidChange() {
-        dnsChangeTask?.cancel()
-        dnsChangeTask = Task {
-            // 网络就绪过程中会连续变化，resolv.conf 的更新也稍有延迟
-            try? await Task.sleep(for: .seconds(2))
-            guard !Task.isCancelled else { return }
-            enqueue { await self.reloadIfDNSChanged() }
+        guard status == .running, !isSleeping else { return }
+        scheduleNetworkRecovery()
+    }
+
+    private func systemWillSleep() {
+        isSleeping = true
+        cancelNetworkRecovery()
+    }
+
+    private func systemDidWake() {
+        isSleeping = false
+        guard status == .running else { return }
+        lastPrimaryNetwork = networkMonitor?.state ?? PrimaryNetworkState()
+        needsNetworkRecovery = true
+        scheduleNetworkRecovery()
+    }
+
+    private func primaryNetworkDidChange(_ state: PrimaryNetworkState) {
+        guard status == .running, !isSleeping else { return }
+        let previous = lastPrimaryNetwork
+        lastPrimaryNetwork = state
+        guard previous.isAvailable != state.isAvailable || hasMeaningfulRouteChange(from: previous, to: state) else { return }
+        needsNetworkRecovery = true
+        scheduleNetworkRecovery()
+    }
+
+    /// 判断物理主路由是否发生实质切换（忽略 IPv4 稳定时的 IPv6 网关抖动）
+    private func hasMeaningfulRouteChange(from previous: PrimaryNetworkState, to current: PrimaryNetworkState) -> Bool {
+        if previous.ipv4Interface != current.ipv4Interface || previous.ipv4Router != current.ipv4Router {
+            return true
+        }
+        if current.ipv4Interface == nil {
+            return previous.ipv6Interface != current.ipv6Interface || previous.ipv6Router != current.ipv6Router
+        }
+        return isIPv6Enabled && previous.ipv6Interface != current.ipv6Interface
+    }
+
+    private func cancelNetworkRecovery() {
+        recoveryGeneration &+= 1
+        networkRecoveryTask?.cancel()
+        networkRecoveryTask = nil
+        needsNetworkRecovery = false
+    }
+
+    private func scheduleNetworkRecovery() {
+        // 取消休眠中的任务不能撤回已经入队的操作，出队时还要核对代次。
+        recoveryGeneration &+= 1
+        networkRecoveryTask?.cancel()
+        networkRecoveryTask = nil
+        guard lastPrimaryNetwork.isAvailable else { return }
+        let generation = recoveryGeneration
+        networkRecoveryTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.networkSettleInterval)
+            guard let self, !Task.isCancelled else { return }
+            self.networkRecoveryTask = nil
+            self.enqueue {
+                guard self.recoveryGeneration == generation else { return }
+                await self.performNetworkRecovery()
+            }
         }
     }
 
-    private func reloadIfDNSChanged() async {
-        let servers = dnsMonitor?.servers ?? []
-        guard status == .running, !servers.isEmpty, servers != loadedDNSServers else { return }
-        NSLog("系统 DNS 变为 \(servers)，重载内核配置")
-        await apply()
+    private func performNetworkRecovery() async {
+        guard status == .running, !isSleeping, let state = networkMonitor?.state else { return }
+        guard state.isAvailable, !hasMeaningfulRouteChange(from: lastPrimaryNetwork, to: state) else {
+            primaryNetworkDidChange(state)
+            return
+        }
+        guard needsNetworkRecovery else {
+            let servers = dnsMonitor?.servers ?? []
+            guard !servers.isEmpty, servers != loadedDNSServers else { return }
+            NSLog("系统 DNS 已变化，重载内核配置")
+            await apply()
+            return
+        }
+
+        needsNetworkRecovery = false
+        await closeAllConnectionsSilently()
+        guard status == .running, !isSleeping, !needsNetworkRecovery else { return }
+        if isTunEnabled {
+            NSLog("主网络已稳定，重载内核配置以恢复 TUN")
+            await apply()
+        } else {
+            do {
+                try await controller.flushDNSCache()
+            } catch {
+                NSLog("网络恢复时刷新 DNS 缓存失败：\(error)")
+            }
+            guard status == .running, !isSleeping, !needsNetworkRecovery else { return }
+            await syncProxySettings()
+        }
+    }
+
+    private func closeAllConnectionsSilently() async {
+        guard status == .running else { return }
+        do {
+            try await controller.closeAllConnections()
+        } catch {
+            NSLog("清理残留连接失败：\(error)")
+        }
     }
 
     /// 读取内核端口，开启系统代理时指向内核
@@ -730,16 +849,18 @@ final class CoreManager {
             return
         }
 
-        loadedDNSServers = dnsMonitor?.servers ?? []
         do {
             let rendered = try await Self.render(config, profileURL: profileURL)
+            let servers = dnsMonitor?.servers ?? []
             try await controller.reloadConfigs(payload: rendered.payload)
+            loadedDNSServers = servers
             uiName = rendered.uiName
             runtimeConfig = rendered.payload
             await refreshProxies()
             // 配置可能更换了代理端口
             await syncProxySettings()
         } catch {
+            NSLog("重载内核配置失败：\(error)")
             Notifier.post(id: "core", title: "Failed to Load Config", body: error.localizedDescription)
         }
     }
